@@ -25,6 +25,7 @@ import (
 	"lime/internal/nfo"
 	"lime/internal/nightly"
 	"lime/internal/pinyin"
+	"lime/internal/resolution"
 	"lime/internal/store"
 	"lime/internal/strm"
 )
@@ -2196,14 +2197,9 @@ func versionName(meta strm.Metadata, size int64) string {
 	if meta.Part > 0 {
 		parts = append(parts, fmt.Sprintf("CD%d", meta.Part))
 	}
-	switch {
-	case meta.Height >= 2000:
-		parts = append(parts, "2160p")
-	case meta.Height >= 1000:
-		parts = append(parts, "1080p")
-	case meta.Height >= 700:
-		parts = append(parts, "720p")
-	case meta.Resolution != "":
+	if res := resolution.Label(meta.Width, meta.Height); res != "" {
+		parts = append(parts, res)
+	} else if meta.Resolution != "" {
 		parts = append(parts, meta.Resolution)
 	}
 	if meta.VideoRange != "" {
@@ -2241,14 +2237,16 @@ func versionName(meta strm.Metadata, size int64) string {
 // 同一档位再按文件大小（近似码率）倒序，由 SQL 的 size DESC 决定。
 func versionRank(meta strm.Metadata) int {
 	rank := 9999
-	switch {
-	case meta.Height >= 2000:
+	switch eff := resolution.EffectiveHeight(meta.Width, meta.Height); {
+	case eff >= 2000:
 		rank = 0
-	case meta.Height >= 1000:
+	case eff >= 1400:
+		rank = 500
+	case eff >= 1000:
 		rank = 1000
-	case meta.Height >= 700:
+	case eff >= 700:
 		rank = 2000
-	case meta.Height > 0:
+	case eff > 0:
 		rank = 2500
 	}
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"lime/internal/dto"
+	"lime/internal/resolution"
 	"lime/internal/store"
 	"lime/internal/strm"
 )
@@ -1369,19 +1370,8 @@ func rangeLabel(v string) string {
 	}
 }
 
-func resolutionLabel(height int) string {
-	switch {
-	case height >= 2000:
-		return "2160p"
-	case height >= 1000:
-		return "1080p"
-	case height >= 700:
-		return "720p"
-	case height > 0:
-		return fmt.Sprintf("%dp", height)
-	default:
-		return ""
-	}
+func resolutionLabel(width, height int) string {
+	return resolution.Label(width, height)
 }
 
 func humanSize(size int64) string {
@@ -2329,12 +2319,14 @@ func streamDisplayTitle(st *store.MediaStream) string {
 	case "Subtitle":
 		return subtitleDisplayTitle(st)
 	default:
-		if st.Height >= 2000 {
+		switch label := resolution.Label(st.Width, st.Height); label {
+		case "4320p":
+			parts = append(parts, "8K")
+		case "2160p":
 			parts = append(parts, "4K")
-		} else if st.Height >= 1000 {
-			parts = append(parts, "1080p")
-		} else if st.Height >= 700 {
-			parts = append(parts, "720p")
+		case "":
+		default:
+			parts = append(parts, label)
 		}
 		if st.VideoRange != "" {
 			parts = append(parts, st.VideoRange)

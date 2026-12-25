@@ -181,6 +181,7 @@ func candidateForSource(s *store.MediaSource, streams []*store.MediaStream) stre
 		if st.Type != "Video" || isPictureStream(st) {
 			continue
 		}
+		c.Width = st.Width
 		c.Height = st.Height
 		c.VideoRange = st.VideoRange
 		c.BitDepth = st.BitDepth

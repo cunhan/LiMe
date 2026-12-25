@@ -95,6 +95,9 @@ func TestStreamDisplayTitle(t *testing.T) {
 	if v != "4K HDR10 HEVC" {
 		t.Fatalf("video title = %q", v)
 	}
+	if w := streamDisplayTitle(&store.MediaStream{Type: "Video", Width: 3840, Height: 1600, Codec: "hevc", VideoRange: "SDR"}); w != "4K SDR HEVC" {
+		t.Fatalf("ultrawide video title = %q", w)
+	}
 	a := streamDisplayTitle(&store.MediaStream{Type: "Audio", Title: "English", Codec: "eac3", ChannelLayout: "5.1"})
 	if a != "English EAC3 5.1" {
 		t.Fatalf("audio title = %q", a)

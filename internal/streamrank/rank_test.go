@@ -98,6 +98,25 @@ func TestSortTieBreakByBitrateThenSize(t *testing.T) {
 	assertOrder(t, ids(cands), []string{"big", "small"})
 }
 
+func TestSortUltrawideResolution(t *testing.T) {
+	cands := []Candidate{
+		{ID: "fhd", Width: 1920, Height: 1080, VideoRange: "SDR"},
+		{ID: "scope4k", Width: 3840, Height: 1600, VideoRange: "SDR"},
+		{ID: "ultrawide1080", Width: 2560, Height: 1080, VideoRange: "SDR"},
+	}
+	Sort(cands, Policy{RangeOrder: DefaultOrder, Resolution: "first"})
+	assertOrder(t, ids(cands), []string{"scope4k", "fhd", "ultrawide1080"})
+}
+
+func TestSortMaxHeightUltrawideCountsAs4K(t *testing.T) {
+	cands := []Candidate{
+		{ID: "scope4k", Width: 3840, Height: 1600, VideoRange: "SDR"},
+		{ID: "fhd", Width: 1920, Height: 1080, VideoRange: "SDR"},
+	}
+	Sort(cands, Policy{RangeOrder: DefaultOrder, Resolution: "first", MaxHeight: 1080})
+	assertOrder(t, ids(cands), []string{"fhd", "scope4k"})
+}
+
 func TestSortMaxHeightUnknownResolutionDoesNotJumpQueue(t *testing.T) {
 	cands := []Candidate{
 		{ID: "unknown", VideoRange: "SDR"},

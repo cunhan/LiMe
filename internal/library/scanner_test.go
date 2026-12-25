@@ -1177,3 +1177,27 @@ func TestScanTVShowsLibraryWithoutAnyNFO(t *testing.T) {
 		t.Fatalf("expected 3 episodes S1E1-E3 under one series, got %+v", eps)
 	}
 }
+
+func TestVersionNameAndRankUltrawide(t *testing.T) {
+	cases := []struct {
+		width, height int
+		wantRes       string
+		wantRank      int
+	}{
+		// SDR 额外 +100，见 versionRank
+		{3840, 1600, "2160p", 100},
+		{3440, 1440, "1440p", 600},
+		{2560, 1080, "1080p", 1100},
+		{1920, 1080, "1080p", 1100},
+	}
+	for _, tc := range cases {
+		meta := strm.Metadata{Width: tc.width, Height: tc.height, VideoRange: "SDR"}
+		got := versionName(meta, 0)
+		if got != tc.wantRes+" · SDR" {
+			t.Errorf("%dx%d versionName = %q, want %q", tc.width, tc.height, got, tc.wantRes+" · SDR")
+		}
+		if rank := versionRank(meta); rank != tc.wantRank {
+			t.Errorf("%dx%d versionRank = %d, want %d", tc.width, tc.height, rank, tc.wantRank)
+		}
+	}
+}

@@ -3,6 +3,8 @@ package streamrank
 import (
 	"sort"
 	"strings"
+
+	"lime/internal/resolution"
 )
 
 // DefaultOrder 是默认的动态范围顺序：画质优先。
@@ -40,6 +42,7 @@ func NormalizeRange(v string) string {
 // Candidate 是排序需要的片源信息。
 type Candidate struct {
 	ID         string
+	Width      int
 	Height     int
 	VideoRange string
 	BitDepth   int
@@ -69,7 +72,7 @@ func Sort(cands []Candidate, p Policy) {
 		if aOver != bOver {
 			return aOver < bOver
 		}
-		aRes, bRes := resolutionScore(a.Height), resolutionScore(b.Height)
+		aRes, bRes := resolution.Score(a.Width, a.Height), resolution.Score(b.Width, b.Height)
 		aRange, bRange := orderIndex(a.VideoRange, idx, len(order)), orderIndex(b.VideoRange, idx, len(order))
 		if rangeFirst {
 			if aRange != bRange {
@@ -127,27 +130,13 @@ func orderIndex(v string, idx map[string]int, known int) int {
 	return known + 1
 }
 
-func resolutionScore(height int) int {
-	switch {
-	case height >= 2000:
-		return 4
-	case height >= 1000:
-		return 3
-	case height >= 700:
-		return 2
-	case height > 0:
-		return 1
-	default:
-		return 0
-	}
-}
-
 func overCap(c Candidate, maxHeight int) int {
 	if maxHeight <= 0 {
 		return 0
 	}
+	eff := resolution.EffectiveHeight(c.Width, c.Height)
 	// 分辨率未知时不能默认它没超限，否则会排到已知 4K 前面。
-	if c.Height == 0 || c.Height > maxHeight {
+	if eff == 0 || eff > maxHeight {
 		return 1
 	}
 	return 0

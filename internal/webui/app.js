@@ -150,6 +150,34 @@
     return n > 0 ? `${(n / 1e6).toFixed(1)} Mbps` : '';
   }
 
+  // 与后端 internal/resolution 一致：标准画幅按高度，超宽屏按像素总量就近归档
+  function resLabel(width, height) {
+    let eff = 0;
+    if (width > 0 && height > 0) {
+      if (width * 9 <= height * 16) {
+        eff = height;
+      } else {
+        const px = width * height;
+        eff = px >= 16588800 ? 4320
+          : px >= 5529600 ? 2160
+          : px > 2764800 ? 1440
+          : px >= 1382400 ? 1080
+          : px >= 614400 ? 720 : 480;
+      }
+    } else if (width > 0) {
+      eff = Math.floor(width * 9 / 16);
+    } else if (height > 0) {
+      eff = height;
+    }
+    if (!eff) return '';
+    if (eff >= 3500) return '4320p';
+    if (eff >= 2000) return '2160p';
+    if (eff >= 1400) return '1440p';
+    if (eff >= 1000) return '1080p';
+    if (eff >= 700) return '720p';
+    return `${eff}p`;
+  }
+
   function fmtUnix(t) {
     return t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false }) : '—';
   }
@@ -949,7 +977,7 @@
     let videoLine = '—';
     let videoShort = '';
     if (video) {
-      const res = video.Height ? (video.Height >= 2000 ? '2160p' : `${video.Height}p`) : '';
+      const res = resLabel(video.Width, video.Height);
       videoShort = [res, (video.Codec || '').toUpperCase()].filter(Boolean).join(' ');
       videoLine = (videoShort || '—') + ' → 直接播放';
     }

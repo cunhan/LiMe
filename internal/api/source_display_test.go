@@ -42,6 +42,26 @@ func TestSourceDisplayNameWithoutLabelsKeepsOldFormat(t *testing.T) {
 	}
 }
 
+func TestSourceDisplayNameUltrawideResolution(t *testing.T) {
+	cases := []struct {
+		width, height int
+		want          string
+	}{
+		{3840, 1600, "SDR · 2160p · 24fps"},
+		{3440, 1440, "SDR · 1440p · 24fps"},
+		{2560, 1080, "SDR · 1080p · 24fps"},
+		{1920, 1080, "SDR · 1080p · 24fps"},
+	}
+	for _, tc := range cases {
+		got := sourceDisplayName(&store.MediaSource{FileName: "movie.mkv"}, []*store.MediaStream{{
+			Type: "Video", Width: tc.width, Height: tc.height, VideoRange: "SDR", FrameRate: 24,
+		}}, 0)
+		if !strings.HasPrefix(got, tc.want) {
+			t.Errorf("%dx%d name = %q, want prefix %q", tc.width, tc.height, got, tc.want)
+		}
+	}
+}
+
 func TestSourceDisplayNameUsesYAMLPatterns(t *testing.T) {
 	s := &store.MediaSource{
 		FileName: "剧名.2024.S01E01.1080p.WEB-DL.B-Global.H.264.AAC2.0-Amor压制组.mkv",

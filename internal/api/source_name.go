@@ -122,12 +122,12 @@ func formatSourceName(f sourceNameFormat, s *store.MediaSource, streams []*store
 	if part := strm.PartOf(s.FileName); part > 0 {
 		values["part"] = fmt.Sprintf("CD%d", part)
 	}
-	height := info.height
+	width, height := info.width, info.height
 	videoRange := info.videoRange
 	fps := info.fps
 	codec := info.codec
 	if video != nil {
-		height = video.Height
+		width, height = video.Width, video.Height
 		videoRange = video.VideoRange
 		if videoRange == "" {
 			videoRange = "SDR"
@@ -138,7 +138,7 @@ func formatSourceName(f sourceNameFormat, s *store.MediaSource, streams []*store
 	if videoRange != "" {
 		values["range"] = rangeLabel(videoRange)
 	}
-	if res := resolutionLabel(height); res != "" {
+	if res := resolutionLabel(width, height); res != "" {
 		values["resolution"] = res
 	}
 	if fps > 0 && fps < 1000 {
@@ -267,6 +267,7 @@ type sourceFileInfo struct {
 	videoRange string
 	codec      string
 	container  string
+	width      int
 	height     int
 	fps        float64
 }
@@ -296,6 +297,7 @@ func sourceFileInfoFor(fileName string) sourceFileInfo {
 		videoRange: m.VideoRange,
 		codec:      m.VideoCodec,
 		container:  m.Container,
+		width:      m.Width,
 		height:     m.Height,
 		fps:        m.FrameRate,
 	}
