@@ -280,91 +280,107 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ---- 片源探测 ----
-	if h.prober != nil && h.prober.Enabled() {
-		qs := h.prober.QueueStats()
+	// 关闭时也保留这一行（和「片头片尾分析」一致），让用户能看到探测为何没在跑，
+	// 而不是从概览里凭空消失。
+	{
 		backlog, _, _, _ := h.probeCountsSnapshot()
-		parts := make([]string, 0, 3)
-		if qs.Inflight > 0 {
-			parts = append(parts, fmt.Sprintf("处理中 %d", qs.Inflight))
-		}
-		if qs.Pending > 0 {
-			parts = append(parts, fmt.Sprintf("队列 %d", qs.Pending))
-		}
-		if backlog > 0 {
-			parts = append(parts, fmt.Sprintf("待探测 %d", backlog))
-		}
-		if qs.Failed > 0 {
-			txt := fmt.Sprintf("累计失败 %d", qs.Failed)
-			if qs.FailedKinds != "" {
-				txt += "（" + qs.FailedKinds + "）"
+		if h.prober != nil && h.prober.Enabled() {
+			qs := h.prober.QueueStats()
+			parts := make([]string, 0, 3)
+			if qs.Inflight > 0 {
+				parts = append(parts, fmt.Sprintf("处理中 %d", qs.Inflight))
 			}
-			parts = append(parts, txt)
-		}
-		stats := strings.Join(parts, " · ")
-		full := h.prober.FullRequested()
-		immediate := full && h.prober.FullImmediate()
-		state := "idle"
-		switch {
-		case qs.Paused:
-			state = "paused"
-		case qs.Inflight > 0 || qs.Pending > 0 || (full && (immediate || h.prober.NightlyOpen())):
-			state = "running"
-		}
-		detail := stats
-		if full {
-			name := "全量探测"
-			if immediate {
-				name = "立即全量探测"
+			if qs.Pending > 0 {
+				parts = append(parts, fmt.Sprintf("队列 %d", qs.Pending))
 			}
+			if backlog > 0 {
+				parts = append(parts, fmt.Sprintf("待探测 %d", backlog))
+			}
+			if qs.Failed > 0 {
+				txt := fmt.Sprintf("累计失败 %d", qs.Failed)
+				if qs.FailedKinds != "" {
+					txt += "（" + qs.FailedKinds + "）"
+				}
+				parts = append(parts, txt)
+			}
+			stats := strings.Join(parts, " · ")
+			full := h.prober.FullRequested()
+			immediate := full && h.prober.FullImmediate()
+			state := "idle"
 			switch {
 			case qs.Paused:
-				detail = "已暂停 · " + name
-				if stats != "" {
-					detail += " · " + stats
-				}
-			case !immediate && !h.prober.NightlyOpen():
-				detail = name + " · 等待夜间窗口"
-				if stats != "" {
-					detail += " · " + stats
-				}
-			case stats != "":
-				detail = name + " · " + stats
-			default:
-				detail = name + " · 即将开始"
+				state = "paused"
+			case qs.Inflight > 0 || qs.Pending > 0 || (full && (immediate || h.prober.NightlyOpen())):
+				state = "running"
 			}
-		} else if qs.Paused {
-			if detail == "" {
-				detail = "已暂停"
+			detail := stats
+			if full {
+				name := "全量探测"
+				if immediate {
+					name = "立即全量探测"
+				}
+				switch {
+				case qs.Paused:
+					detail = "已暂停 · " + name
+					if stats != "" {
+						detail += " · " + stats
+					}
+				case !immediate && !h.prober.NightlyOpen():
+					detail = name + " · 等待夜间窗口"
+					if stats != "" {
+						detail += " · " + stats
+					}
+				case stats != "":
+					detail = name + " · " + stats
+				default:
+					detail = name + " · 即将开始"
+				}
+			} else if qs.Paused {
+				if detail == "" {
+					detail = "已暂停"
+				} else {
+					detail = "已暂停 · " + detail
+				}
+			} else if detail == "" {
+				detail = "没有待探测的片源"
+			}
+			action := taskAction{Key: "pause", Label: "暂停"}
+			if qs.Paused {
+				action = taskAction{Key: "resume", Label: "继续"}
+			}
+			actions := []taskAction{action}
+			if full {
+				if !immediate {
+					actions = append(actions, taskAction{Key: "probe-full-now", Label: "立即全量"})
+				}
+				actions = append(actions, taskAction{Key: "probe-full-cancel", Label: "取消全量"})
 			} else {
-				detail = "已暂停 · " + detail
+				actions = append(actions,
+					taskAction{Key: "probe-full-now", Label: "立即全量"},
+					taskAction{Key: "probe-full-start", Label: "夜间全量"})
 			}
-		} else if detail == "" {
-			detail = "没有待探测的片源"
-		}
-		action := taskAction{Key: "pause", Label: "暂停"}
-		if qs.Paused {
-			action = taskAction{Key: "resume", Label: "继续"}
-		}
-		actions := []taskAction{action}
-		if full {
-			if !immediate {
-				actions = append(actions, taskAction{Key: "probe-full-now", Label: "立即全量"})
-			}
-			actions = append(actions, taskAction{Key: "probe-full-cancel", Label: "取消全量"})
+			schedule, next := nightlyProbeSchedule(h.warmupConfig())
+			processed, total := h.prober.FullProgress()
+			tasks = append(tasks, taskActivity{
+				Key: "probe", Title: "片源探测", Category: "task",
+				State: state, Detail: detail,
+				Processed: processed, Total: total,
+				Schedule: schedule, NextRunAt: next,
+				Actions: actions,
+			})
 		} else {
-			actions = append(actions,
-				taskAction{Key: "probe-full-now", Label: "立即全量"},
-				taskAction{Key: "probe-full-start", Label: "夜间全量"})
+			detail := "未找到 ffprobe，探测已禁用（可把 ffprobe.exe 放入数据目录或设置 LIME_FFPROBE_PATH）"
+			if !h.cfg.ProbeEnabled {
+				detail = "已在配置中关闭（LIME_PROBE_ENABLED=false）"
+			}
+			if backlog > 0 {
+				detail += fmt.Sprintf(" · 待探测 %d", backlog)
+			}
+			tasks = append(tasks, taskActivity{
+				Key: "probe", Title: "片源探测", Category: "task",
+				State: "off", Detail: detail,
+			})
 		}
-		schedule, next := nightlyProbeSchedule(h.warmupConfig())
-		processed, total := h.prober.FullProgress()
-		tasks = append(tasks, taskActivity{
-			Key: "probe", Title: "片源探测", Category: "task",
-			State: state, Detail: detail,
-			Processed: processed, Total: total,
-			Schedule: schedule, NextRunAt: next,
-			Actions: actions,
-		})
 	}
 
 	// ---- 片头片尾分析 ----

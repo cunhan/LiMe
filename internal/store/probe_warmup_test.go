@@ -340,4 +340,48 @@ func TestSourcesForProbeWarmupRetriesFailedAfterCooldown(t *testing.T) {
 	if got["src-fail-new"] {
 		t.Fatalf("recent failed source should be skipped: %v", got)
 	}
+
+	// 手动全量探测不受 24 小时冷却限制，近期失败的也应立即重试。
+	full, err := db.SourcesForProbeFull(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotFull := map[string]bool{}
+	for _, s := range full {
+		gotFull[s.ID] = true
+	}
+	if !gotFull["src-fail-old"] || !gotFull["src-fail-new"] {
+		t.Fatalf("full probe should include all failed sources: %v", gotFull)
+	}
+	if n := db.ProbeFullPendingTotal(); n < 2 {
+		t.Fatalf("ProbeFullPendingTotal = %d, want >= 2", n)
+	}
+}
+
+// 已探测成功但体积缺失的旧数据，手动全量应重探补齐；已有体积的不再重探。
+func TestSourcesForProbeFullBackfillsMissingSize(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+	for _, s := range []*MediaSource{
+		{ID: "done-nosize", ItemID: "m1", URL: "http://example/a", ProbeStatus: "done", DurationTicks: 1000},
+		{ID: "done-sized", ItemID: "e1", URL: "http://example/b", ProbeStatus: "done", Size: 1234, DurationTicks: 1000},
+	} {
+		if err := db.UpsertMediaSource(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srcs, err := db.SourcesForProbeFull(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, s := range srcs {
+		got[s.ID] = true
+	}
+	if !got["done-nosize"] || got["done-sized"] {
+		t.Fatalf("full candidates = %v, want only done-nosize", got)
+	}
+	if n := db.ProbeFullPendingTotal(); n != 1 {
+		t.Fatalf("ProbeFullPendingTotal = %d, want 1", n)
+	}
 }

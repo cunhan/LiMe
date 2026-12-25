@@ -1332,7 +1332,13 @@
     chi: '中文', zho: '中文', eng: '英语', jpn: '日语', kor: '韩语', yue: '粤语',
     fre: '法语', fra: '法语', ger: '德语', deu: '德语', spa: '西班牙语',
     ita: '意大利语', por: '葡萄牙语', rus: '俄语', tha: '泰语', vie: '越南语',
-    ara: '阿拉伯语', hin: '印地语', und: '未标注',
+    ara: '阿拉伯语', hin: '印地语', ind: '印度尼西亚语', pol: '波兰语',
+    may: '马来语', msa: '马来语', tur: '土耳其语', dut: '荷兰语', nld: '荷兰语',
+    swe: '瑞典语', dan: '丹麦语', fin: '芬兰语', nor: '挪威语', cze: '捷克语',
+    ces: '捷克语', hun: '匈牙利语', gre: '希腊语', heb: '希伯来语',
+    rum: '罗马尼亚语', ukr: '乌克兰语', cat: '加泰罗尼亚语', bul: '保加利亚语',
+    hrv: '克罗地亚语', slo: '斯洛伐克语', slv: '斯洛文尼亚语', srp: '塞尔维亚语',
+    fas: '波斯语', und: '未标注',
   };
 
   function streamCodec(codec) {

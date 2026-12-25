@@ -100,8 +100,31 @@ func TestStreamDisplayTitle(t *testing.T) {
 		t.Fatalf("audio title = %q", a)
 	}
 	s := streamDisplayTitle(&store.MediaStream{Type: "Subtitle", Title: "chs&eng", Codec: "ass"})
-	if s != "chs&eng ASS" {
+	if s != "chs&eng (ASS)" {
 		t.Fatalf("subtitle title = %q", s)
+	}
+}
+
+func TestSubtitleDisplayTitleLanguageAndFormat(t *testing.T) {
+	cases := []struct {
+		st   store.MediaStream
+		want string
+	}{
+		{store.MediaStream{Type: "Subtitle", Language: "por", Title: "CR_Portuguese(Brazil)", Codec: "ass"}, "Portuguese (ASS)"},
+		{store.MediaStream{Type: "Subtitle", Language: "chi", Title: "Simplified", Codec: "subrip"}, "Simplified Chinese (SRT)"},
+		{store.MediaStream{Type: "Subtitle", Language: "chi", Title: "Traditional", Codec: "ass"}, "Traditional Chinese (ASS)"},
+		{store.MediaStream{Type: "Subtitle", Language: "eng", Title: "CR_English", Codec: "ass"}, "English (ASS)"},
+		{store.MediaStream{Type: "Subtitle", Language: "jpn", Codec: "ass"}, "Japanese (ASS)"},
+		{store.MediaStream{Type: "Subtitle", Language: "fre", Title: "European", Codec: "subrip"}, "French (SRT)"},
+		{store.MediaStream{Type: "Subtitle", Language: "ind", Codec: "ass"}, "Indonesian (ASS)"},
+		{store.MediaStream{Type: "Subtitle", Language: "may", Codec: "subrip"}, "Malay (SRT)"},
+		{store.MediaStream{Type: "Subtitle", Language: "ger", Codec: "hdmv_pgs_subtitle"}, "German (PGS)"},
+		{store.MediaStream{Type: "Subtitle", Codec: "webvtt"}, "VTT"},
+	}
+	for _, c := range cases {
+		if got := streamDisplayTitle(&c.st); got != c.want {
+			t.Errorf("streamDisplayTitle(%+v) = %q, want %q", c.st, got, c.want)
+		}
 	}
 }
 

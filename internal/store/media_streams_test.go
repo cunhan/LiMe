@@ -94,20 +94,21 @@ func TestSaveProbeSuccessWritesInOneTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticks := int64(100 * 10_000_000)
+	const size int64 = 1_000_000_000
 	if err := db.SaveProbeSuccess("src", "item", []MediaStream{
 		{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 2160},
 		{Index: 1, Type: "Audio", Codec: "aac", Channels: 2},
-	}, ticks); err != nil {
+	}, ticks, size); err != nil {
 		t.Fatal(err)
 	}
 
 	var status string
-	var duration int64
-	if err := db.QueryRow(`SELECT probe_status, duration_ticks FROM media_sources WHERE id='src'`).Scan(&status, &duration); err != nil {
+	var duration, gotSize int64
+	if err := db.QueryRow(`SELECT probe_status, duration_ticks, size FROM media_sources WHERE id='src'`).Scan(&status, &duration, &gotSize); err != nil {
 		t.Fatal(err)
 	}
-	if status != "done" || duration != ticks {
-		t.Fatalf("source = %s / %d", status, duration)
+	if status != "done" || duration != ticks || gotSize != size {
+		t.Fatalf("source = %s / %d / %d", status, duration, gotSize)
 	}
 	var runtime int64
 	if err := db.QueryRow(`SELECT run_time_ticks FROM items WHERE id='item'`).Scan(&runtime); err != nil {

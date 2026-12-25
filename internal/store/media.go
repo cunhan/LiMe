@@ -248,13 +248,13 @@ WHERE id = ? AND run_time_ticks = 0
 
 // SaveProbeSuccess 把一次成功探测的轨道、状态和条目时长放在同一个事务里写。
 // 8 个探测 worker 并发时，分开提交会频繁争 SQLite 写锁。
-func (d *DB) SaveProbeSuccess(sourceID, itemID string, streams []MediaStream, durationTicks int64) error {
+func (d *DB) SaveProbeSuccess(sourceID, itemID string, streams []MediaStream, durationTicks, size int64) error {
 	return retryBusy(func() error {
-		return d.saveProbeSuccess(sourceID, itemID, streams, durationTicks)
+		return d.saveProbeSuccess(sourceID, itemID, streams, durationTicks, size)
 	})
 }
 
-func (d *DB) saveProbeSuccess(sourceID, itemID string, streams []MediaStream, durationTicks int64) error {
+func (d *DB) saveProbeSuccess(sourceID, itemID string, streams []MediaStream, durationTicks, size int64) error {
 	tx, err := d.Begin()
 	if err != nil {
 		return err
@@ -266,8 +266,9 @@ func (d *DB) saveProbeSuccess(sourceID, itemID string, streams []MediaStream, du
 	if _, err := tx.Exec(`
 UPDATE media_sources SET probe_status = 'done',
   duration_ticks = CASE WHEN ? > 0 THEN ? ELSE duration_ticks END,
+  size = CASE WHEN size <= 0 AND ? > 0 THEN ? ELSE size END,
   updated_at = ?
-WHERE id = ?`, durationTicks, durationTicks, time.Now().Unix(), sourceID); err != nil {
+WHERE id = ?`, durationTicks, durationTicks, size, size, time.Now().Unix(), sourceID); err != nil {
 		return err
 	}
 	if durationTicks > 0 {
@@ -735,12 +736,28 @@ LIMIT ?`
 // 失败超过 24 小时可以再试一次的（失败时间记在 updated_at）。
 const probeRetryableSQL = `((ms.probe_status = 'none' OR (ms.probe_status = 'failed' AND ms.updated_at < strftime('%s','now') - 86400)) AND ms.url <> '')`
 
+// probeFullSQL 用于手动「全量探测」：不设失败冷却，重试失败片源，
+// 并补探已成功但缺体积的旧数据（STRM 探测可拿到 Content-Length）。
+const probeFullSQL = `((ms.probe_status IN ('none', 'failed') OR (ms.probe_status = 'done' AND ms.size <= 0)) AND ms.url <> '')`
+
 func (d *DB) SourcesForProbeWarmup(since int64, limit int, mode string) ([]*MediaSource, error) {
+	return d.sourcesForProbeWarmup(since, limit, mode, false)
+}
+
+// SourcesForProbeFull 取全量探测候选：包含未探测和已失败的片源。
+func (d *DB) SourcesForProbeFull(limit int) ([]*MediaSource, error) {
+	return d.sourcesForProbeWarmup(0, limit, "all", true)
+}
+
+func (d *DB) sourcesForProbeWarmup(since int64, limit int, mode string, retryAllFailed bool) ([]*MediaSource, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 
 	where := probeRetryableSQL
+	if retryAllFailed {
+		where = probeFullSQL
+	}
 	args := make([]any, 0, 2)
 	switch strings.ToLower(mode) {
 	case "all":
@@ -803,6 +820,17 @@ func (d *DB) ProbePendingTotal() int {
 	var total int
 	_ = d.QueryRow(
 		`SELECT COUNT(*) FROM media_sources WHERE probe_status = 'none' AND url <> ''`,
+	).Scan(&total)
+	return total
+}
+
+// ProbeFullPendingTotal 统计全量探测剩余量：未探测、失败、以及已探测但缺体积的片源。
+// 与 SourcesForProbeFull 的候选条件保持一致，避免手动全量被误判为「已完成」。
+func (d *DB) ProbeFullPendingTotal() int {
+	var total int
+	_ = d.QueryRow(
+		`SELECT COUNT(*) FROM media_sources
+WHERE (probe_status IN ('none', 'failed') OR (probe_status = 'done' AND size <= 0)) AND url <> ''`,
 	).Scan(&total)
 	return total
 }

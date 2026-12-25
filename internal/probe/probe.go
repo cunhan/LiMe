@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -166,19 +168,15 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 	if !cfg.ProbeEnabled {
 		return p
 	}
-	if !ffprobeAvailable() {
+	bin := findBin("ffprobe", cfg.FFprobePath, cfg.DataDir)
+	if bin == "" {
 		p.log.Warn("ffprobe not found; media probing disabled")
-		return p
-	}
-	bin, err := exec.LookPath("ffprobe")
-	if err != nil {
 		return p
 	}
 	p.enabled = true
 	p.bin = bin
-	if fb, err := exec.LookPath("ffmpeg"); err == nil {
-		p.ffmpegBin = fb
-	} else {
+	p.ffmpegBin = findBin("ffmpeg", cfg.FFmpegPath, cfg.DataDir)
+	if p.ffmpegBin == "" {
 		p.log.Warn("ffmpeg not found; audio fingerprint disabled")
 	}
 
@@ -199,9 +197,36 @@ func New(cfg config.Config, db *store.DB, log *slog.Logger) *Prober {
 	return p
 }
 
-func ffprobeAvailable() bool {
-	_, err := exec.LookPath("ffprobe")
-	return err == nil
+// findBin 依次从显式配置、PATH、数据目录、程序目录查找外部二进制。
+// 随部署放在 data/ 里的 ffprobe.exe 不一定在 PATH 中，仅靠 LookPath 会漏掉。
+func findBin(name, explicit, dataDir string) string {
+	if explicit != "" {
+		if abs, err := filepath.Abs(explicit); err == nil {
+			if st, err := os.Stat(abs); err == nil && !st.IsDir() {
+				return abs
+			}
+		}
+	}
+	if bin, err := exec.LookPath(name); err == nil {
+		return bin
+	}
+	candidates := make([]string, 0, 4)
+	if dataDir != "" {
+		candidates = append(candidates, filepath.Join(dataDir, name), filepath.Join(dataDir, name+".exe"))
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		candidates = append(candidates, filepath.Join(dir, name), filepath.Join(dir, name+".exe"))
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			if abs, err := filepath.Abs(c); err == nil {
+				return abs
+			}
+			return c
+		}
+	}
+	return ""
 }
 
 // baseCtx 返回根 context；测试里直接构造的 Prober 没有 ctx 时退化为 Background。
@@ -405,7 +430,7 @@ func (p *Prober) FullProgress() (int, int) {
 	if total <= 0 {
 		return 0, 0
 	}
-	pending := p.db.ProbePendingTotal()
+	pending := p.db.ProbeFullPendingTotal()
 	done := total - pending
 	if done < 0 {
 		done = 0
@@ -439,7 +464,7 @@ func (p *Prober) requestFullProbe(immediate bool) error {
 	}
 	p.fullRequested.Store(true)
 	p.fullImmediate.Store(immediate)
-	total := p.db.ProbePendingTotal()
+	total := p.db.ProbeFullPendingTotal()
 	_ = p.db.SetSetting("probe_full_total", strconv.Itoa(total))
 	if immediate {
 		p.log.Info("instant probe full requested", "pending", total)
@@ -474,7 +499,7 @@ func (p *Prober) finishFullProbeIfDone() {
 	if p == nil || !p.fullRequested.Load() {
 		return
 	}
-	total := p.db.ProbePendingTotal()
+	total := p.db.ProbeFullPendingTotal()
 	if total > 0 {
 		return
 	}
@@ -515,12 +540,12 @@ func (p *Prober) recentDaysValue() int {
 // Enqueue 把片源加入探测队列，返回一个完成信号（已在探测中则返回现有的）。
 // 默认是高优先级；夜间批量请用 EnqueueLow。
 func (p *Prober) Enqueue(src *store.MediaSource) <-chan struct{} {
-	return p.enqueueProbe(src, p.queue, false)
+	return p.enqueueProbe(src, p.queue, false, false)
 }
 
 // EnqueueCritical 给 PlaybackInfo 用：用户在等这次探测，必须优先。
 func (p *Prober) EnqueueCritical(src *store.MediaSource) <-chan struct{} {
-	return p.enqueueProbe(src, p.criticalQueue, true)
+	return p.enqueueProbe(src, p.criticalQueue, true, false)
 }
 
 // EnqueueDetail 给详情页预热用：critical 队列积压超过一半时改走普通高优先级
@@ -532,25 +557,32 @@ func (p *Prober) EnqueueDetail(src *store.MediaSource) <-chan struct{} {
 	if len(p.criticalQueue) >= cap(p.criticalQueue)/2 {
 		return p.Enqueue(src)
 	}
-	return p.enqueueProbe(src, p.criticalQueue, true)
+	return p.enqueueProbe(src, p.criticalQueue, true, false)
 }
 
 // EnqueueLow 把片源放进夜间/回填队列。播放活动时这类任务让出预留并发。
 func (p *Prober) EnqueueLow(src *store.MediaSource) <-chan struct{} {
-	return p.enqueueProbe(src, p.lowQueue, false)
+	return p.enqueueProbe(src, p.lowQueue, false, false)
 }
 
-func (p *Prober) enqueueProbe(src *store.MediaSource, q chan probeJob, critical bool) <-chan struct{} {
+// EnqueueLowForce 用于手动全量探测：忽略失败 24 小时冷却，立即重试。
+func (p *Prober) EnqueueLowForce(src *store.MediaSource) <-chan struct{} {
+	return p.enqueueProbe(src, p.lowQueue, false, true)
+}
+
+func (p *Prober) enqueueProbe(src *store.MediaSource, q chan probeJob, critical, force bool) <-chan struct{} {
 	if p == nil || !p.enabled || p.paused.Load() || p.stopped() || src == nil {
 		return nil
 	}
-	// done 缓存永久有效，除非探测成功却没拿到时长（HLS/TS 等）：
-	// 这种 7 天后重探一次，不能因为 status=done 就永远缺时长。
-	if src.ProbeStatus == "done" && !needsRuntimeRetry(src) {
-		return nil
-	}
-	if src.ProbeStatus == "failed" && time.Since(src.UpdatedAt) < 24*time.Hour {
-		return nil
+	// done 缓存永久有效，除非探测成功却没拿到时长（HLS/TS 等）或体积（旧数据）：
+	// 手动全量（force）时允许重探这类条目补齐。
+	if !force {
+		if src.ProbeStatus == "done" && !needsRuntimeRetry(src) {
+			return nil
+		}
+		if src.ProbeStatus == "failed" && time.Since(src.UpdatedAt) < 24*time.Hour {
+			return nil
+		}
 	}
 
 	p.mu.Lock()
@@ -1217,7 +1249,7 @@ func (p *Prober) runNightly() {
 			if full {
 				scope = "all"
 			}
-			n := p.warmupOnce(cfg.Batch, scope)
+			n := p.warmupOnce(cfg.Batch, scope, full)
 			m := 0
 			// 立即全量只跑片源探测，不顺带压章节回填；章节随探测本身已顺带取回。
 			if cfg.Segments && !immediate {
@@ -1499,7 +1531,7 @@ func (p *Prober) fingerprintIngested(itemIDs []string, chans []<-chan struct{}) 
 	}
 }
 
-func (p *Prober) warmupOnce(limit int, scope string) int {
+func (p *Prober) warmupOnce(limit int, scope string, full bool) int {
 	if p.paused.Load() {
 		return 0
 	}
@@ -1515,7 +1547,15 @@ func (p *Prober) warmupOnce(limit int, scope string) int {
 		mode = "favorites"
 	}
 
-	srcs, err := p.db.SourcesForProbeWarmup(since, limit, mode)
+	var (
+		srcs []*store.MediaSource
+		err  error
+	)
+	if full {
+		srcs, err = p.db.SourcesForProbeFull(limit)
+	} else {
+		srcs, err = p.db.SourcesForProbeWarmup(since, limit, mode)
+	}
 	if err != nil {
 		p.log.Warn("nightly probe query failed", "err", err)
 		return 0
@@ -1527,7 +1567,13 @@ func (p *Prober) warmupOnce(limit int, scope string) int {
 
 	chans := make([]<-chan struct{}, 0, len(srcs))
 	for _, s := range srcs {
-		if ch := p.EnqueueLow(s); ch != nil {
+		var ch <-chan struct{}
+		if full {
+			ch = p.EnqueueLowForce(s)
+		} else {
+			ch = p.EnqueueLow(s)
+		}
+		if ch != nil {
 			chans = append(chans, ch)
 		}
 	}
@@ -1816,7 +1862,8 @@ func (p *Prober) probeOne(id string, critical bool) {
 		}
 		return
 	}
-	if (src.ProbeStatus == "done" && !needsRuntimeRetry(src)) || strings.TrimSpace(src.URL) == "" {
+	// 已探测但缺体积的片源（旧数据）允许在手动全量时重探补齐。
+	if (src.ProbeStatus == "done" && src.Size > 0 && !needsRuntimeRetry(src)) || strings.TrimSpace(src.URL) == "" {
 		return
 	}
 
@@ -1841,8 +1888,18 @@ func (p *Prober) probeOne(id string, critical bool) {
 		return
 	}
 	ticks := secondsToTicks(parseFloat(res.Format.Duration))
-	// 轨道、探测状态和条目时长一次事务写入，减少并发探测时的写锁竞争。
-	if err := p.db.SaveProbeSuccess(id, src.ItemID, streams, ticks); err != nil {
+	size := parseInt64(res.Format.Size)
+	// 视频轨道常没有独立码率，用 ffprobe 的容器总码率兜底，供详情页/客户端展示。
+	if br := parseInt64(res.Format.BitRate); br > 0 {
+		for i := range streams {
+			if streams[i].Type == "Video" && streams[i].BitRate <= 0 {
+				streams[i].BitRate = br
+				break
+			}
+		}
+	}
+	// 轨道、体积、探测状态和条目时长一次事务写入，减少并发探测时的写锁竞争。
+	if err := p.db.SaveProbeSuccess(id, src.ItemID, streams, ticks, size); err != nil {
 		if p.stopped() {
 			return
 		}
@@ -2060,6 +2117,7 @@ type ffprobeResult struct {
 	Chapters []ffChapter `json:"chapters"`
 	Format   struct {
 		Duration string `json:"duration"`
+		Size     string `json:"size"`
 		BitRate  string `json:"bit_rate"`
 	} `json:"format"`
 }

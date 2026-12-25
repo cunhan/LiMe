@@ -63,6 +63,12 @@ type Metadata struct {
 	Poster        string // NFO 里的 <poster> 文件名
 	Thumb         string // <thumb>
 	Fanart        string // <fanart>
+
+	// 仅根节点为 <episodedetails> 且含有效季集号时为真。
+	// <tvshow> 里的 <season>-1</season> 是占位值，不能当作季集信息。
+	IsEpisode bool
+	Season    int
+	Episode   int
 }
 
 type rawActor struct {
@@ -83,6 +89,7 @@ type rawRating struct {
 
 // rawNFO 不限定根节点名：movie / episodedetails / tvshow 都能解。
 type rawNFO struct {
+	XMLName       xml.Name      `xml:""`
 	Title         string        `xml:"title"`
 	OriginalTitle string        `xml:"originaltitle"`
 	SortTitle     string        `xml:"sorttitle"`
@@ -111,6 +118,8 @@ type rawNFO struct {
 	TmdbIDTag     string        `xml:"tmdbid"`
 	UniqueID      []rawUniqueID `xml:"uniqueid"`
 	Ratings       []rawRating   `xml:"ratings>rating"`
+	Season        int           `xml:"season"`
+	Episode       int           `xml:"episode"`
 }
 
 // ParseFile 读取并解析一个 .nfo 文件。
@@ -241,6 +250,14 @@ func Parse(data []byte) (*Metadata, error) {
 	}
 	if m.TmdbID == "" {
 		m.TmdbID = strings.TrimSpace(raw.TmdbIDTag)
+	}
+
+	// 单集 NFO 的季集号是本地权威元数据，供扫描器优先于文件名/目录名使用。
+	// tvshow.nfo 常见的 <season>-1</season><episode>-1</episode> 占位值会被排除。
+	if strings.EqualFold(raw.XMLName.Local, "episodedetails") && raw.Episode > 0 && raw.Season >= 0 {
+		m.IsEpisode = true
+		m.Season = raw.Season
+		m.Episode = raw.Episode
 	}
 
 	return m, nil

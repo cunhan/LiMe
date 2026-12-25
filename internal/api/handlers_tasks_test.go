@@ -400,3 +400,46 @@ func TestWebTasksActiveIdleActions(t *testing.T) {
 		}
 	}
 }
+
+// 探测被禁用时，概览「后台任务」仍应显示「片源探测」一行并说明原因。
+func TestWebTasksActiveProbeVisibleWhenDisabled(t *testing.T) {
+	env := newTestEnv(t)
+	hash, _ := store.HashPassword("pw")
+	admin, err := env.db.CreateUser("probeadmin", hash, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := env.db.CreateToken(admin.ID, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/web/api/tasks/active", nil)
+	req.Header.Set("X-Emby-Token", tok)
+	rr := httptest.NewRecorder()
+	env.handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Tasks []struct {
+			Key    string
+			Title  string
+			State  string
+			Detail string
+		}
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatalf("json: %v", err)
+	}
+	for _, task := range out.Tasks {
+		if task.Key == "probe" {
+			if task.Title != "片源探测" || task.State != "off" || task.Detail == "" ||
+				(!strings.Contains(task.Detail, "ffprobe") && !strings.Contains(task.Detail, "LIME_PROBE_ENABLED")) {
+				t.Fatalf("unexpected probe row: %+v", task)
+			}
+			return
+		}
+	}
+	t.Fatalf("probe task missing from overview: %+v", out.Tasks)
+}

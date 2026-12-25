@@ -940,3 +940,240 @@ func TestScanPurgesExistingOrphanMovie(t *testing.T) {
 		t.Fatal("orphan movie should be purged after scan")
 	}
 }
+
+// 文件名和目录名都没有 SxxExx，但同名 episodedetails NFO 带完整季集号时，
+// 应以 NFO 为准识别为剧集，而不是落到电影条目。
+func TestScanEpisodeNFOOverridesFilename(t *testing.T) {
+	root := t.TempDir()
+	showDir := filepath.Join(root, "日漫", "冰剑的魔术师将要统一世界 (2023) {tmdbid-200777}")
+	verDir := filepath.Join(showDir, "Hyouken.no.Majutsushi.ga.Sekai.o.Suberu.II.S01.1080p.CR.WEB-DL.AVC.AAC-EraiRaws")
+	if err := os.MkdirAll(verDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stem := "[Erai-raws] Hyouken no Majutsushi ga Sekai o Suberu II - 03 [1080p CR WEB-DL AVC AAC][MultiSub]"
+	writeStrm(t, filepath.Join(verDir, stem+".strm"),
+		"http://192.168.50.155:16868/strm/1/drive?drive_id=1&file_id=3&size=10&file_name=x.mkv")
+	if err := os.WriteFile(filepath.Join(verDir, stem+".nfo"), []byte(
+		`<episodedetails><title>第 3 集标题</title><season>2</season><episode>3</episode></episodedetails>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(showDir, "tvshow.nfo"), []byte(
+		`<tvshow><title>冰剑的魔术师将要统一世界</title><year>2023</year><season>-1</season><episode>-1</episode></tvshow>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+		t.Fatal(err)
+	}
+
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	libs, _ := db.ListLibraries()
+	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var series, season, episode *store.Item
+	for _, it := range items {
+		switch it.Type {
+		case store.TypeMovie:
+			t.Fatalf("unexpected movie item: %+v", it)
+		case store.TypeSeries:
+			series = it
+		case store.TypeSeason:
+			season = it
+		case store.TypeEpisode:
+			episode = it
+		}
+	}
+	if series == nil || season == nil || episode == nil {
+		t.Fatalf("missing series/season/episode: %v %v %v", series, season, episode)
+	}
+	if season.IndexNumber != 2 || episode.ParentIndexNumber != 2 || episode.IndexNumber != 3 {
+		t.Fatalf("season/episode numbers = S%d / S%dE%d", season.IndexNumber,
+			episode.ParentIndexNumber, episode.IndexNumber)
+	}
+	if episode.Name != "第 3 集标题" {
+		t.Fatalf("episode name = %q", episode.Name)
+	}
+}
+
+// 同目录只有部分集生成了 NFO 时，缺 NFO 的集沿用同目录 NFO 的季号与文件名集号。
+func TestScanMissingNFOUsesDirSeason(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "日漫", "某剧 (2023) {tmdbid-200777}", "Show.II.S01.1080p-EraiRaws")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stem3 := "[Erai-raws] Show II - 03 [1080p CR WEB-DL AVC AAC][MultiSub]"
+	stem4 := "[Erai-raws] Show II - 04 [1080p CR WEB-DL AVC AAC][MultiSub]"
+	writeStrm(t, filepath.Join(dir, stem3+".strm"),
+		"http://192.168.50.155:16868/strm/1/drive?drive_id=1&file_id=3&size=10&file_name=x.mkv")
+	writeStrm(t, filepath.Join(dir, stem4+".strm"),
+		"http://192.168.50.155:16868/strm/1/drive?drive_id=1&file_id=4&size=10&file_name=y.mkv")
+	if err := os.WriteFile(filepath.Join(dir, stem3+".nfo"), []byte(
+		`<episodedetails><title>第 3 集</title><season>2</season><episode>3</episode></episodedetails>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	libs, _ := db.ListLibraries()
+	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, it := range items {
+		if it.Type == store.TypeMovie {
+			t.Fatalf("unexpected movie item: %+v", it)
+		}
+		if it.Type == store.TypeEpisode {
+			got[fmt.Sprintf("S%dE%d", it.ParentIndexNumber, it.IndexNumber)] = true
+		}
+	}
+	if len(got) != 2 || !got["S2E3"] || !got["S2E4"] {
+		t.Fatalf("episodes = %+v, want S2E3 and S2E4", got)
+	}
+}
+
+// 剧集库中即使某条 STRM 完全没有 NFO、文件名也没有季集标记，
+// 仍应归入同目录的剧集，而不是降级成电影。
+func TestScanTVShowsLibraryNeverFallsBackToMovie(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "日漫", "某剧 (2023) {tmdbid-200777}", "Show.II.S01.1080p-EraiRaws")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stem := "[Erai-raws] Show II - 03 [1080p CR WEB-DL AVC AAC][MultiSub]"
+	writeStrm(t, filepath.Join(dir, stem+".strm"),
+		"http://192.168.50.155:16868/strm/1/drive?drive_id=1&file_id=3&size=10&file_name=x.mkv")
+	writeStrm(t, filepath.Join(dir, "totally_unrecognized_file.strm"),
+		"http://192.168.50.155:16868/strm/1/drive?drive_id=1&file_id=4&size=10&file_name=y.mkv")
+	if err := os.WriteFile(filepath.Join(dir, stem+".nfo"), []byte(
+		`<episodedetails><title>第 3 集</title><season>2</season><episode>3</episode></episodedetails>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	libs, _ := db.ListLibraries()
+	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seriesID string
+	for _, it := range items {
+		if it.Type == store.TypeMovie {
+			t.Fatalf("tvshows library should never produce movie: %+v", it)
+		}
+		if it.Type == store.TypeSeries {
+			seriesID = it.ID
+		}
+	}
+	episodes := map[string]bool{}
+	for _, it := range items {
+		if it.Type == store.TypeEpisode {
+			if it.SeriesID != seriesID || seriesID == "" {
+				t.Fatalf("episode not in same series: %+v (series=%q)", it, seriesID)
+			}
+			episodes[fmt.Sprintf("S%dE%d", it.ParentIndexNumber, it.IndexNumber)] = true
+		}
+	}
+	if seriesID == "" || len(episodes) != 2 || !episodes["S2E3"] {
+		t.Fatalf("expected two episodes in same series/season 2, got %+v", episodes)
+	}
+}
+
+// 剧集库里连一份 NFO 都没有时，同目录的 STRM 也应归入同一个剧集条目。
+func TestScanTVShowsLibraryWithoutAnyNFO(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "日漫", "某剧 (2023) {tmdbid-200777}", "Show.1080p-EraiRaws")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeStrm(t, filepath.Join(dir, "a.strm"),
+		"http://192.168.50.155:16868/strm/1/drive?drive_id=1&file_id=1&size=10&file_name=a.mkv")
+	writeStrm(t, filepath.Join(dir, "b.strm"),
+		"http://192.168.50.155:16868/strm/1/drive?drive_id=1&file_id=2&size=10&file_name=b.mkv")
+	writeStrm(t, filepath.Join(dir, "c.strm"),
+		"http://192.168.50.155:16868/strm/1/drive?drive_id=1&file_id=3&size=10&file_name=c.mkv")
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	libs, _ := db.ListLibraries()
+	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seriesID string
+	for _, it := range items {
+		if it.Type == store.TypeMovie {
+			t.Fatalf("tvshows library should never produce movie: %+v", it)
+		}
+		if it.Type == store.TypeSeries {
+			seriesID = it.ID
+		}
+	}
+	eps := map[int]bool{}
+	for _, it := range items {
+		if it.Type == store.TypeEpisode {
+			if it.SeriesID != seriesID || it.ParentIndexNumber != 1 {
+				t.Fatalf("episode not in same series/season 1: %+v (series=%q)", it, seriesID)
+			}
+			eps[it.IndexNumber] = true
+		}
+	}
+	if seriesID == "" || len(eps) != 3 || !eps[1] || !eps[2] || !eps[3] {
+		t.Fatalf("expected 3 episodes S1E1-E3 under one series, got %+v", eps)
+	}
+}

@@ -135,6 +135,9 @@ type Config struct {
 
 	// ---- 媒体信息探测（ffprobe 远程探测）----
 	ProbeEnabled bool
+	// ffprobe / ffmpeg 可执行文件路径；空时自动从 PATH、数据目录和程序目录查找。
+	FFprobePath  string
+	FFmpegPath   string
 	ProbeWorkers int
 	ProbeTimeout time.Duration
 	// PlaybackInfo 里最多同步等探测多久（首次播放会稍慢，0 = 完全异步）
@@ -266,6 +269,8 @@ func Load() Config {
 		ScrapeDailyAt:              strings.TrimSpace(os.Getenv("LIME_SCRAPE_DAILY_AT")),
 		RealtimeMonitor:            getbool("LIME_REALTIME_MONITOR", true),
 		ProbeEnabled:               getbool("LIME_PROBE_ENABLED", true),
+		FFprobePath:                strings.TrimSpace(os.Getenv("LIME_FFPROBE_PATH")),
+		FFmpegPath:                 strings.TrimSpace(os.Getenv("LIME_FFMPEG_PATH")),
 		ProbeWorkers:               getint("LIME_PROBE_WORKERS", 2),
 		ProbeTimeout:               getduration("LIME_PROBE_TIMEOUT", 30*time.Second),
 		ProbeSyncWait:              getduration("LIME_PROBE_SYNC_WAIT", 3*time.Second),

@@ -146,6 +146,9 @@
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
     return `${n.toFixed(i > 0 ? 1 : 0)} ${units[i]}`;
   }
+  function fmtBitrate(n) {
+    return n > 0 ? `${(n / 1e6).toFixed(1)} Mbps` : '';
+  }
 
   function fmtUnix(t) {
     return t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false }) : '—';
@@ -1749,7 +1752,7 @@
       }).join(' · ');
       return `<tr>
         <td>${esc(s.Name || 'Default')}<div class="muted" style="font-size:11px;word-break:break-all">${esc(s.Path)}</div></td>
-        <td>${esc(s.Container || '—')}<div class="muted" style="font-size:11px">${fmtBytes(s.Size)}</div></td>
+        <td>${esc(s.Container || '—')}<div class="muted" style="font-size:11px">${[fmtBytes(s.Size), fmtBitrate(s.Bitrate)].filter(Boolean).join(' · ') || '—'}</div></td>
         <td class="muted" style="max-width:260px">${esc(streams)}</td>
         <td style="white-space:nowrap">
           <button class="primary" data-action="play-local" data-item="${esc(it.Id)}" data-source="${esc(s.Id)}">播放</button>
@@ -1831,7 +1834,7 @@
           <span class="muted">选择会记在这台设备；点「播放」直接唤起，不生效就用「播放列表」</span>
         </div>
         <table class="sources">
-          <thead><tr><th>名称 / 直链</th><th>容器 / 大小</th><th>流</th><th></th></tr></thead>
+          <thead><tr><th>名称 / 直链</th><th>容器 / 大小 / 码率</th><th>流</th><th></th></tr></thead>
           <tbody>${sourceRows}</tbody>
         </table>
       </div>

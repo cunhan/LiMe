@@ -109,7 +109,7 @@ func TestSourceNameFormatAPI(t *testing.T) {
 	}
 	if err := f.env.db.SaveProbeSuccess("src1", "m1", []store.MediaStream{
 		{Index: 0, Type: "Video", Codec: "h264", Height: 1080, VideoRange: "SDR", FrameRate: 29},
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 

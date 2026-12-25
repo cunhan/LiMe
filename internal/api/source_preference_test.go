@@ -94,12 +94,12 @@ func TestPlaybackInfoUsesUserSourcePreference(t *testing.T) {
 	}
 	if err := f.env.db.SaveProbeSuccess("src-sdr", "m1", []store.MediaStream{
 		{Index: 0, Type: "Video", Codec: "h264", Width: 1920, Height: 1080, VideoRange: "SDR"},
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.env.db.SaveProbeSuccess("src-dv", "m1", []store.MediaStream{
 		{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 2160, VideoRange: "DoVi"},
-	}, 0); err != nil {
+	}, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 

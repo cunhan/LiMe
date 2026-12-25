@@ -139,6 +139,33 @@ func TestLoadEncodingAndParseErrors(t *testing.T) {
 	}
 }
 
+// 单集 NFO 的季集号是本地权威元数据；tvshow.nfo 的 -1 占位值不能算季集。
+func TestParseEpisodeSeasonEpisode(t *testing.T) {
+	ep, err := Parse([]byte(`<episodedetails><title>第 3 集</title><season>2</season><episode>3</episode></episodedetails>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ep.IsEpisode || ep.Season != 2 || ep.Episode != 3 {
+		t.Fatalf("episode metadata = %+v", ep)
+	}
+
+	show, err := Parse([]byte(`<tvshow><title>某剧</title><season>-1</season><episode>-1</episode></tvshow>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if show.IsEpisode || show.Season != 0 || show.Episode != 0 {
+		t.Fatalf("tvshow should not be treated as episode: %+v", show)
+	}
+
+	movie, err := Parse([]byte(`<movie><title>某片</title><season>1</season><episode>1</episode></movie>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if movie.IsEpisode {
+		t.Fatalf("movie should not be treated as episode: %+v", movie)
+	}
+}
+
 // mdc 写出的 runtime 是 01:25:24，不能因为冒号格式整份 NFO 解析失败。
 func TestParseRuntimeColon(t *testing.T) {
 	for raw, want := range map[string]int{

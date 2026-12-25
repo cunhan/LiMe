@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -666,5 +667,67 @@ func TestEnqueueDetailBacksOffWhenCriticalBacklogged(t *testing.T) {
 	job := <-p.queue
 	if job.critical || job.sourceID != "d2" {
 		t.Fatalf("fallback job = %+v, want non-critical d2", job)
+	}
+}
+
+func TestFindBin(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "ffprobe")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exeWin := filepath.Join(dir, "ffprobe.exe")
+	if err := os.WriteFile(exeWin, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 屏蔽 PATH，确保测到的是数据目录/显式路径的回退逻辑。
+	t.Setenv("PATH", "")
+
+	if got := findBin("ffprobe", "", dir); got != exe && got != exeWin {
+		t.Fatalf("data dir lookup = %q, want %q or %q", got, exe, exeWin)
+	}
+	explicit := filepath.Join(dir, "custom-ffprobe")
+	if err := os.WriteFile(explicit, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := findBin("ffprobe", explicit, dir); got != explicit {
+		t.Fatalf("explicit lookup = %q, want %q", got, explicit)
+	}
+	if got := findBin("ffprobe", filepath.Join(dir, "missing"), ""); got != "" {
+		t.Fatalf("missing lookup = %q, want empty", got)
+	}
+}
+
+// 手动全量探测应忽略 24 小时失败冷却，立即重试刚失败的片源。
+func TestEnqueueLowForceRetriesRecentFailed(t *testing.T) {
+	p := &Prober{
+		enabled:  true,
+		lowQueue: make(chan probeJob, 4),
+		inflight: make(map[string]chan struct{}),
+		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	src := &store.MediaSource{ID: "failed-1", URL: "http://example/a.mkv", ProbeStatus: "failed", UpdatedAt: time.Now()}
+	if ch := p.EnqueueLow(src); ch != nil {
+		t.Fatal("normal low queue should respect 24h failure cooldown")
+	}
+	if ch := p.EnqueueLowForce(src); ch == nil {
+		t.Fatal("full probe should retry recent failed source")
+	}
+	if len(p.lowQueue) != 1 {
+		t.Fatalf("low queue len = %d, want 1", len(p.lowQueue))
+	}
+}
+
+func TestFFprobeResultFormatSizeAndBitrate(t *testing.T) {
+	var res ffprobeResult
+	raw := `{"streams":[{"index":0,"codec_type":"video","codec_name":"h264"}],"format":{"duration":"1440.042000","size":"1032048651","bit_rate":"5733436"}}`
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseInt64(res.Format.Size); got != 1_032_048_651 {
+		t.Fatalf("size = %d", got)
+	}
+	if got := parseInt64(res.Format.BitRate); got != 5_733_436 {
+		t.Fatalf("bit_rate = %d", got)
 	}
 }

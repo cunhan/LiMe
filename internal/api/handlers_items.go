@@ -1408,6 +1408,15 @@ func (h *Handler) mediaSourceDto(r *http.Request, itemID string, s *store.MediaS
 // mediaSourceDtoWithStreams 复用已经批量查好的轨道，详情页多版本不用逐个查库。
 func (h *Handler) mediaSourceDtoWithStreams(r *http.Request, itemID string, s *store.MediaSource, runtimeTicks int64, streams []*store.MediaStream) dto.MediaSourceDto {
 	bitrate := sourceBitrate(s, runtimeTicks)
+	if bitrate <= 0 {
+		// 体积未知时回退到探测写进视频轨道的容器总码率。
+		for _, st := range streams {
+			if st.Type == "Video" && st.BitRate > 0 {
+				bitrate = st.BitRate
+				break
+			}
+		}
+	}
 	ms, defaultAudio := h.mediaStreamDtos(r, itemID, s, streams, bitrate, true)
 
 	// 默认字幕索引：orderSubtitles 会把简体/繁体排到前面并标 IsDefault。
@@ -2318,14 +2327,7 @@ func streamDisplayTitle(st *store.MediaStream) string {
 			parts = append(parts, channelLabel(st.Channels))
 		}
 	case "Subtitle":
-		if st.Title != "" {
-			parts = append(parts, st.Title)
-		} else if st.Language != "" {
-			parts = append(parts, languageLabel(st.Language))
-		}
-		if st.Codec != "" {
-			parts = append(parts, strings.ToUpper(st.Codec))
-		}
+		return subtitleDisplayTitle(st)
 	default:
 		if st.Height >= 2000 {
 			parts = append(parts, "4K")
@@ -2342,6 +2344,113 @@ func streamDisplayTitle(st *store.MediaStream) string {
 		}
 	}
 	return strings.TrimSpace(strings.Join(parts, " "))
+}
+
+// subtitleEnglishNames 把 ISO 639-1/639-2 标准代码映射为英文语言名，
+// 用于内嵌字幕的显示标题，例如 Portuguese (ASS)。
+var subtitleEnglishNames = map[string]string{
+	"chi": "Chinese", "zho": "Chinese", "zh": "Chinese",
+	"yue": "Cantonese",
+	"eng": "English", "en": "English",
+	"jpn": "Japanese", "ja": "Japanese",
+	"kor": "Korean", "ko": "Korean",
+	"fre": "French", "fra": "French", "fr": "French",
+	"ger": "German", "deu": "German", "de": "German",
+	"spa": "Spanish", "es": "Spanish",
+	"ita": "Italian", "it": "Italian",
+	"por": "Portuguese", "pt": "Portuguese",
+	"rus": "Russian", "ru": "Russian",
+	"ara": "Arabic", "ar": "Arabic",
+	"tha": "Thai", "th": "Thai",
+	"ind": "Indonesian", "id": "Indonesian",
+	"vie": "Vietnamese", "vi": "Vietnamese",
+	"pol": "Polish", "pl": "Polish",
+	"may": "Malay", "msa": "Malay", "ms": "Malay",
+	"hin": "Hindi", "hi": "Hindi",
+	"tur": "Turkish", "tr": "Turkish",
+	"dut": "Dutch", "nld": "Dutch", "nl": "Dutch",
+	"swe": "Swedish", "sv": "Swedish",
+	"dan": "Danish", "da": "Danish",
+	"fin": "Finnish", "fi": "Finnish",
+	"nor": "Norwegian", "no": "Norwegian",
+	"cze": "Czech", "ces": "Czech", "cs": "Czech",
+	"hun": "Hungarian", "hu": "Hungarian",
+	"gre": "Greek", "ell": "Greek", "el": "Greek",
+	"heb": "Hebrew", "he": "Hebrew",
+	"rum": "Romanian", "ron": "Romanian", "ro": "Romanian",
+	"ukr": "Ukrainian", "uk": "Ukrainian",
+	"cat": "Catalan", "ca": "Catalan",
+	"bul": "Bulgarian", "bg": "Bulgarian",
+	"hrv": "Croatian", "hr": "Croatian",
+	"slo": "Slovak", "slk": "Slovak", "sk": "Slovak",
+	"slv": "Slovenian", "sl": "Slovenian",
+	"srp": "Serbian", "sr": "Serbian",
+	"fas": "Persian", "per": "Persian", "fa": "Persian",
+}
+
+// subtitleFormatNames 把 ffprobe 的 codec_name 统一成常见字幕格式缩写。
+var subtitleFormatNames = map[string]string{
+	"ass":               "ASS",
+	"ssa":               "SSA",
+	"subrip":            "SRT",
+	"webvtt":            "VTT",
+	"mov_text":          "MOV_TEXT",
+	"pgs":               "PGS",
+	"hdmv_pgs_subtitle": "PGS",
+	"vobsub":            "VOBSUB",
+	"dvdsub":            "VOBSUB",
+	"dvd_subtitle":      "VOBSUB",
+	"text":              "TEXT",
+}
+
+// subtitleDisplayTitle 生成内嵌字幕的显示标题：「语言 (格式)」，
+// 如 Portuguese (ASS)、Simplified Chinese (SRT)。
+// 片源自带标题仍保留在 Title 字段，不做覆盖。
+func subtitleDisplayTitle(st *store.MediaStream) string {
+	lang := subtitleEnglishLabel(st.Language, st.Title)
+	format := subtitleFormatLabel(st.Codec)
+	switch {
+	case lang != "" && format != "":
+		return lang + " (" + format + ")"
+	case lang != "":
+		return lang
+	case format != "":
+		return format
+	default:
+		return st.Title
+	}
+}
+
+func subtitleEnglishLabel(code, title string) string {
+	key := strings.ToLower(strings.TrimSpace(code))
+	if name, ok := subtitleEnglishNames[key]; ok {
+		// 中文内嵌字幕需区分简繁，避免归到同一显示名。
+		if key == "chi" || key == "zho" || key == "zh" {
+			t := strings.ToLower(title)
+			switch {
+			case strings.Contains(t, "simplified"), strings.Contains(t, "简体"), strings.Contains(t, "hans"), strings.Contains(t, "chs"):
+				return "Simplified Chinese"
+			case strings.Contains(t, "traditional"), strings.Contains(t, "繁体"), strings.Contains(t, "hant"), strings.Contains(t, "cht"):
+				return "Traditional Chinese"
+			}
+		}
+		return name
+	}
+	if code == "" {
+		return title
+	}
+	if title != "" {
+		return title
+	}
+	return strings.ToUpper(code)
+}
+
+func subtitleFormatLabel(codec string) string {
+	key := strings.ToLower(strings.TrimSpace(codec))
+	if name, ok := subtitleFormatNames[key]; ok {
+		return name
+	}
+	return strings.ToUpper(key)
 }
 
 // videoRangeType 对齐 Jellyfin 的枚举值。

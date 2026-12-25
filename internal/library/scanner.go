@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,6 +116,8 @@ type Scanner struct {
 	// 扁平仓库（按年份平铺）必须按标题归并，否则整个目录塌缩成一个条目。
 	dirMu       sync.Mutex
 	dirTitleDir map[string]bool
+	// 同目录 NFO 季号兜底：个别 STRM 缺同名 NFO 时沿用同目录其他单集 NFO 的季号。
+	dirEpSeason map[string]int
 
 	// 同目录本地元数据/图片签名缓存：一次扫描里每个目录只 ReadDir 一次。
 	// 缓存错误，目录不可读时不会每个文件都重复统计。
@@ -769,6 +772,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	// 每轮全量扫描重新判断目录类型，避免实时新增/删除后使用旧缓存。
 	s.dirMu.Lock()
 	s.dirTitleDir = nil
+	s.dirEpSeason = nil
 	s.dirMu.Unlock()
 
 	mode := "full"
@@ -800,7 +804,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		go func() {
 			defer wg.Done()
 			for f := range jobs {
-				e, err := s.parseEntry(f)
+				e, err := s.parseEntry(f, lib.Kind)
 				if err != nil {
 					s.failed.Add(1)
 					s.touch()
@@ -1433,7 +1437,7 @@ func (s *Scanner) pruneStaleItems(lib *store.Library, since int64) {
 	}
 }
 
-func (s *Scanner) parseEntry(f fileRef) (entry, error) {
+func (s *Scanner) parseEntry(f fileRef, libKind string) (entry, error) {
 	var info *strm.Info
 	if isLocalVideo(f.Path) {
 		// 本地视频没有 STRM 内容：URL 存绝对路径，Cloud=local 让播放/探测
@@ -1507,6 +1511,19 @@ func (s *Scanner) parseEntry(f fileRef) (entry, error) {
 			s.noteFailure(failImgMissing, dir,
 				fmt.Errorf("nfo declares image %s but file missing", name))
 		}
+	}
+	// 本地单集 NFO 是权威元数据：季集号优先于文件名与目录名解析。
+	// 必须在 loadSeriesNFO 之前应用，让剧集根目录的 tvshow.nfo 一并生效。
+	if local != nil && local.IsEpisode {
+		meta.IsEpisode = true
+		meta.Season = local.Season
+		meta.SeasonExplicit = true
+		meta.Episode = local.Episode
+	}
+	// 显式标记为「剧集」的库不允许把识别失败的条目降级成电影：
+	// 沿用同目录 NFO / 路径的季号与集号，统一归入同目录的剧集。
+	if libKind == "tvshows" && !meta.IsEpisode {
+		s.fallbackToSeries(&meta, f.Path, dir, stem, pathMeta, pathTitled)
 	}
 	var show *nfo.Metadata
 	var seriesPoster, seriesBackdrop string
@@ -1978,6 +1995,114 @@ func identityKey(meta strm.Metadata, fallback string) string {
 	return fallback
 }
 
+// reLooseEpisodeNum 匹配 Erai-raws 等发布组常见的 " - 12 [1080p ...]" 集号写法。
+var reLooseEpisodeNum = regexp.MustCompile(`(?i)(?:^|[\s._\[])\-\s*(\d{1,4})(?:\s|\[|\(|\.|$)`)
+
+func looseEpisodeNumber(stem string) int {
+	if loc := reLooseEpisodeNum.FindStringSubmatch(stem); loc != nil {
+		n, _ := strconv.Atoi(loc[1])
+		return n
+	}
+	return 0
+}
+
+// dirEpisodeSeason 从同目录其他 STRM 的单集 NFO 推断季号，供缺同名 NFO 的文件兜底。
+// 要求目录内至少 2 个 STRM 且所有单集 NFO 的季号一致，避免误判混放目录。
+// 返回 -1 表示没有可靠季号；结果在本轮扫描内缓存。
+func (s *Scanner) dirEpisodeSeason(dir string) int {
+	s.dirMu.Lock()
+	if s.dirEpSeason == nil {
+		s.dirEpSeason = make(map[string]int)
+	}
+	if v, ok := s.dirEpSeason[dir]; ok {
+		s.dirMu.Unlock()
+		return v
+	}
+	s.dirMu.Unlock()
+
+	season := -1
+	entries, err := os.ReadDir(dir)
+	if err == nil {
+		strms, found, consistent := 0, false, true
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			switch strings.ToLower(filepath.Ext(e.Name())) {
+			case ".strm":
+				strms++
+			case ".nfo":
+				m, nfoErr := nfo.ParseFile(filepath.Join(dir, e.Name()))
+				if nfoErr != nil || m == nil || !m.IsEpisode {
+					continue
+				}
+				if !found {
+					season, found = m.Season, true
+				} else if season != m.Season {
+					consistent = false
+				}
+			}
+		}
+		if strms < 2 || !found || !consistent {
+			season = -1
+		}
+	}
+	s.dirMu.Lock()
+	s.dirEpSeason[dir] = season
+	s.dirMu.Unlock()
+	return season
+}
+
+// fallbackToSeries 让显式标记为「剧集」的库在季集信息完全解析失败时仍归入
+// 同目录的剧集，而不是降级成电影。季号优先同目录单集 NFO，其次路径中的 Sxx，
+// 最后默认第 1 季；集号优先文件名 "- 12" 这类标记，其次目录内 STRM 排序序号。
+func (s *Scanner) fallbackToSeries(meta *strm.Metadata, path, dir, stem string, pathMeta strm.Metadata, pathTitled bool) {
+	season := s.dirEpisodeSeason(dir)
+	if season < 0 {
+		if pathMeta.SeasonExplicit {
+			season = pathMeta.Season
+		} else {
+			season = 1
+		}
+	}
+	episode := looseEpisodeNumber(stem)
+	if episode <= 0 {
+		episode = dirEpisodeOrdinal(dir, path)
+	}
+	meta.IsEpisode = true
+	meta.Season = season
+	meta.SeasonExplicit = true
+	meta.Episode = episode
+	if !pathTitled && pathMeta.Title == "" {
+		// 没有标题目录时清掉从文件名清洗出的集标题，避免同一目录拆成多个 Series；
+		// 剧名由后续 loadSeriesNFO 的 tvshow.nfo 决定。
+		meta.Title = ""
+	}
+}
+
+// dirEpisodeOrdinal 返回 STRM 在目录内按文件名排序后的序号（从 1 开始），
+// 作为完全没有任何集号标记时的兜底集号。
+func dirEpisodeOrdinal(dir, path string) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 1
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".strm") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	clean := filepath.Clean(path)
+	for i, name := range names {
+		if strings.EqualFold(filepath.Clean(filepath.Join(dir, name)), clean) {
+			return i + 1
+		}
+	}
+	return 1
+}
+
 // dirIsSingleTitle 判断目录是不是「一部片一个目录」：
 // 目录名（去掉 {tmdb-xxx}、年份、标点后）出现在超过一半的 .strm 文件名里。
 // 这样 YUJ-057/、某番 (2020)/ 这类目录能按目录归并 cd1/cd2，
@@ -2252,7 +2377,7 @@ func (s *Scanner) RefreshItem(itemID string) (int, error) {
 			Size:    info.Size(),
 			CTime:   FileCTime(info),
 			MetaSig: sig,
-		})
+		}, lib.Kind)
 		if err != nil {
 			continue
 		}
@@ -2520,7 +2645,7 @@ func (s *Scanner) parseRefreshFile(libs []*store.Library, path string) (*store.L
 		Size:    info.Size(),
 		CTime:   FileCTime(info),
 		MetaSig: sig,
-	})
+	}, lib.Kind)
 	if err != nil {
 		return nil, entry{}, false
 	}
