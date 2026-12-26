@@ -1,5 +1,20 @@
 # Changelog
 
+## [v1.23.41] - 2026-12-26
+
+### 新增
+- **PostgreSQL 数据库支持**：存储层新增 PostgreSQL 驱动（`pgx/v5`），通过驱动层 SQL 方言改写（`?` → `$n`、`INSERT OR IGNORE/REPLACE`、`LIMIT -1`、`rowid`、`INTEGER` → `BIGINT`、`GLOB`/`date()`/`instr` 函数等）复用全部既有查询；FTS5 搜索索引降级为 `ILIKE`（可选 `pg_trgm` GIN 加速）；触发器用 PL/pgSQL 重建；`Ensure*`、备份、优化等按方言分支。
+- **运维面板「数据库」设置页**：`/web/` 系统页新增「数据库」标签，展示当前引擎、配置来源、配置文件与 SQLite 路径，支持 SQLite / PostgreSQL 切换、主机/端口/库名/账号/SSL 模式或完整连接串填写、连接测试（`POST /web/api/database/test`）与保存（`PUT /web/api/database`，写入 `<数据目录>/database.json`，重启生效）；支持 `LIME_DATABASE_URL` 环境变量锁定并只读提示。
+- **SQLite → PostgreSQL 迁移向导**：面板内置引导与迁移按钮（`GET/POST /web/api/database/migrate`），后台按外键顺序整库单事务复制、校验行数、重置自增序列并重建触发器，轮询展示阶段/当前表/行数进度与各表结果；完成后可自动切换 `database.json` 并提示重启。迁移接口在 PostgreSQL 运行中或目标库非空时拒绝执行。
+- **配置模块**：新增 `internal/config` 的 `database.json` 读写（原子写入、0600 权限）、DSN 拼装与密码脱敏、端口解析；`main.go` 按 `LIME_DATABASE_URL` > `database.json` > 默认 SQLite 启动对应存储。
+- **测试**：新增 SQL 方言改写、配置读写与环境变量优先级、数据库设置/测试/迁移接口守卫测试；以及连接真实 PostgreSQL 的迁移集成测试（`LIME_TEST_POSTGRES_DSN` + `LIME_TEST_SQLITE` 触发）与 API 冒烟/完整迁移流程测试（默认跳过）。
+
+### 修复
+- PostgreSQL 下片源探测/刮削写入失败导致体积与时长缺失：`CASE WHEN ? > 0` 等参数与裸数字比较会被服务端推断为 `int4`，超过 int32 的时长 ticks 报 out of range；改写层把这类数字字面量显式转为 `BIGINT`，并补单测覆盖。
+- 相似推荐 SQL 的 `CROSS JOIN ... ON` 改为 `JOIN`，兼容 PostgreSQL（SQLite 同样有效）。
+- `PurgeOrphanScrapeFailures` 与 `BackfillPinyin` 的存在性查询改扫布尔值，兼容 PostgreSQL `EXISTS` 返回类型。
+- PostgreSQL 下 `/web/api/backup` 提前返回明确的不支持提示（`pg_dump`），不再创建空目录并记为 500。
+
 ## [v1.23.40] - 2026-12-26
 
 ### 新增

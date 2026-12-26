@@ -160,7 +160,7 @@ HAVING COUNT(*) >= 2
 // SeasonsNeedingSegments 返回某部剧里还缺片头/片尾、且至少有两集可播放的季。
 // 精准提取直接用它把整部剧排进队列。
 func (d *DB) SeasonsNeedingSegments(seriesID string) ([]int, error) {
-	rows, err := d.Query(`SELECT parent_index_number FROM (`+seasonsNeedingSQL("?")+`)
+	rows, err := d.Query(`SELECT parent_index_number FROM (`+seasonsNeedingSQL("?")+`) AS seasons
 ORDER BY parent_index_number`, seriesID)
 	if err != nil {
 		return nil, err
@@ -227,7 +227,7 @@ SELECT i.id, i.name, i.production_year,
         WHERE e.series_id = i.id AND e.type = 'Episode' AND e.parent_index_number > 0),
        (SELECT COUNT(*) FROM items e
         WHERE e.series_id = i.id AND e.type = 'Episode'),
-       (SELECT COUNT(*) FROM (`+seasonsNeedingSQL("i.id")+`))
+       (SELECT COUNT(*) FROM (`+seasonsNeedingSQL("i.id")+`) AS seasons)
 FROM items i
 WHERE i.type = 'Series'
   AND (i.name LIKE ? ESCAPE '\' OR i.original_title LIKE ? ESCAPE '\'

@@ -48,6 +48,10 @@ func (h *Handler) webBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	if h.db.IsPostgres() {
+		writeError(w, http.StatusBadRequest, "PostgreSQL 模式不支持内置数据库备份，请使用 pg_dump 备份")
+		return
+	}
 
 	if !nightly.TryLock("backup") {
 		if h.backupQueued.CompareAndSwap(false, true) {
@@ -95,6 +99,9 @@ func (h *Handler) doBackup() (name, dir string, size int64, removed int, err err
 // backupBody 执行备份并清理旧备份；调用方必须持有 backupMu 和 nightly 独占门。
 func (h *Handler) backupBody() (name, dir string, size int64, removed int, err error) {
 	start := time.Now()
+	if h.db.IsPostgres() {
+		return "", "", 0, 0, fmt.Errorf("PostgreSQL 模式不支持内置数据库备份，请使用 pg_dump 备份")
+	}
 	dir = h.backupDir()
 	if err = os.MkdirAll(dir, 0o755); err != nil {
 		_ = h.db.RecordTaskRun("backup", start.Unix(), time.Now().Unix(), "error", "备份目录不可用："+err.Error())

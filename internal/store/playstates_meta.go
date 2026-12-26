@@ -6,6 +6,9 @@ package store
 //
 // 触发器不能放迁移文件里（迁移按分号切分）。每次 Migrate 重建，覆盖所有写入路径。
 func (d *DB) EnsurePlaystatesItemMeta() error {
+	if d.IsPostgres() {
+		return d.ensurePlaystatesItemMetaPG()
+	}
 	stmts := []string{
 		`DROP TRIGGER IF EXISTS playstates_sync_item_ai`,
 		`CREATE TRIGGER playstates_sync_item_ai

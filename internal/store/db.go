@@ -19,6 +19,13 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
+type Dialect string
+
+const (
+	DialectSQLite   Dialect = "sqlite"
+	DialectPostgres Dialect = "postgres"
+)
+
 type DB struct {
 	*sql.DB
 	// wdb 是独立的单连接写池：SQLite 同一时间只允许一个写事务，
@@ -26,7 +33,12 @@ type DB struct {
 	// 上面的多连接读池。以前读写共用 8 个连接，突发写入时多个写协程
 	// 各占一个连接卡在 BEGIN IMMEDIATE 的 busy 等待上，读请求（列表、图片、
 	// 进度校验）只能排在连接池后面，表现为所有接口同时出现数秒延迟。
+	//
+	// PostgreSQL 模式没有单写者限制，wdb 与 DB 共用同一个连接池。
 	wdb *sql.DB
+	// dialect 决定某些必须区分方言的逻辑（SQLite 全文索引、触发器、
+	// 备份、迁移初始化等）。
+	dialect Dialect
 
 	// searchReady 为 true 时，长度 >= 3 的搜索词走 FTS5 trigram 索引；
 	// 建索引失败时保持 false，查询退回 LIKE。启动时后台重建会并发读写，用原子量。
@@ -52,6 +64,8 @@ type DB struct {
 type OpenOptions struct {
 	CacheMB int
 	MmapMB  int
+	// PoolSize 可用于 PostgreSQL 连接池大小（默认 8）；SQLite 忽略。
+	PoolSize int
 }
 
 func Open(path string, opts ...OpenOptions) (*DB, error) {
@@ -116,7 +130,40 @@ func Open(path string, opts ...OpenOptions) (*DB, error) {
 		_ = sqlDB.Close()
 		return nil, err
 	}
-	return &DB{DB: sqlDB, wdb: wdb}, nil
+	return &DB{DB: sqlDB, wdb: wdb, dialect: DialectSQLite}, nil
+}
+
+// OpenPostgres 连接 PostgreSQL。连接池读写共用（PostgreSQL 没有 SQLite
+// 的单写者限制），SQL 方言由驱动包装层统一翻译成 PostgreSQL 语法。
+func OpenPostgres(dsn string, opts ...OpenOptions) (*DB, error) {
+	connector, err := newPGRewriteConnector(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("postgres config: %w", err)
+	}
+	sqlDB := sql.OpenDB(connector)
+	maxOpen := 8
+	if len(opts) > 0 && opts[0].PoolSize > 0 {
+		maxOpen = opts[0].PoolSize
+	}
+	sqlDB.SetMaxOpenConns(maxOpen)
+	sqlDB.SetMaxIdleConns(maxOpen)
+	sqlDB.SetConnMaxLifetime(0)
+	if err := sqlDB.Ping(); err != nil {
+		_ = sqlDB.Close()
+		return nil, err
+	}
+	return &DB{DB: sqlDB, wdb: sqlDB, dialect: DialectPostgres}, nil
+}
+
+// IsPostgres 报告当前连接是否为 PostgreSQL。
+func (d *DB) IsPostgres() bool { return d != nil && d.dialect == DialectPostgres }
+
+// DialectName 返回当前数据库方言名称（sqlite / postgres）。
+func (d *DB) DialectName() string {
+	if d.IsPostgres() {
+		return string(DialectPostgres)
+	}
+	return string(DialectSQLite)
 }
 
 // 下面几个方法覆盖内嵌 *sql.DB 的同名方法：写操作统一走单连接写池，
@@ -139,11 +186,14 @@ func (d *DB) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) 
 
 // Close 关闭读写两个连接池。
 func (d *DB) Close() error {
-	err := d.wdb.Close()
-	if rerr := d.DB.Close(); err == nil {
-		err = rerr
+	if d.wdb != nil && d.wdb != d.DB {
+		err := d.wdb.Close()
+		if rerr := d.DB.Close(); err == nil {
+			err = rerr
+		}
+		return err
 	}
-	return err
+	return d.DB.Close()
 }
 
 func (d *DB) Migrate() error {
@@ -219,6 +269,11 @@ func (d *DB) Migrate() error {
 	if err := d.EnsureItemLastContentAdded(); err != nil {
 		return err
 	}
+	if d.IsPostgres() {
+		if err := d.postgresInit(); err != nil {
+			return fmt.Errorf("postgres init: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -248,6 +303,12 @@ func splitStatements(text string) []string {
 // analysis_limit 必须和 optimize 在同一连接上生效：不限制时 30 万条 +
 // 多索引的 ANALYZE 会持写锁几十秒，重启时阻塞播放进度写入。
 func (d *DB) Optimize() error {
+	if d.IsPostgres() {
+		// PostgreSQL 的 autovacuum/autoanalyze 会自行维护统计信息，
+		// 这里只做一次轻量的 ANALYZE，避免全库大表同步长时间持锁。
+		_, err := d.Exec(`ANALYZE`)
+		return err
+	}
 	ctx := context.Background()
 	conn, err := d.wdb.Conn(ctx)
 	if err != nil {

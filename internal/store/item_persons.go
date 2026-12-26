@@ -77,6 +77,9 @@ ON CONFLICT(item_id, name_lower) DO UPDATE SET is_actor = 1`, args...)
 // 同一条 INSERT OR IGNORE ... SELECT 里的重复行仍可能报 UNIQUE 错误
 // （people 里存在同名但大小写不同的演员时就会触发）。
 func (d *DB) EnsureItemPersonsIndex() error {
+	if d.IsPostgres() {
+		return d.ensureItemPersonsPG()
+	}
 	stmts := []string{
 		`DROP TRIGGER IF EXISTS item_persons_ai`,
 		`CREATE TRIGGER item_persons_ai AFTER INSERT ON items
@@ -144,14 +147,26 @@ func (d *DB) BackfillItemPersons() (int, error) {
 		for _, id := range ids {
 			args = append(args, id)
 		}
-		res, err := d.Exec(`
+		insertSQL := `
 INSERT OR IGNORE INTO item_persons (item_id, name, name_lower)
 SELECT i.id,
        TRIM(json_extract(p.value, '$.Name')),
        LOWER(TRIM(json_extract(p.value, '$.Name')))
 FROM items i, json_each(CASE WHEN json_valid(i.people) THEN i.people ELSE '[]' END) p
-WHERE i.id IN (`+placeholders(len(ids))+`)
-  AND TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> ''`, args...)
+WHERE i.id IN (` + placeholders(len(ids)) + `)
+  AND TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> ''`
+		if d.IsPostgres() {
+			insertSQL = `
+INSERT INTO item_persons (item_id, name, name_lower)
+SELECT i.id,
+       TRIM(e.value->>'Name'),
+       LOWER(TRIM(e.value->>'Name'))
+FROM items i, LATERAL jsonb_array_elements(lime_json_array(i.people)) AS e(value)
+WHERE i.id IN (` + placeholders(len(ids)) + `)
+  AND TRIM(COALESCE(e.value->>'Name', '')) <> ''
+ON CONFLICT DO NOTHING`
+		}
+		res, err := d.Exec(insertSQL, args...)
 		if err != nil {
 			return total, err
 		}

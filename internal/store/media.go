@@ -843,13 +843,13 @@ func (d *DB) ProbePendingCounts(since int64) (total, favorites, watching, watchi
 	).Scan(&total)
 
 	if u, args := d.probeScopeUnion("favorites", 0); u != "" {
-		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&favorites)
+		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`) AS scope`, args...).Scan(&favorites)
 	}
 	if u, args := d.probeScopeUnion("watching", 0); u != "" {
-		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&watching)
+		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`) AS scope`, args...).Scan(&watching)
 	}
 	if u, args := d.probeScopeUnion("watching_recent", since); u != "" {
-		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`)`, args...).Scan(&watchingRecent)
+		_ = d.QueryRow(`SELECT COUNT(*) FROM (`+u+`) AS scope`, args...).Scan(&watchingRecent)
 	}
 	return total, favorites, watching, watchingRecent
 }

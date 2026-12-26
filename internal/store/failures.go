@@ -121,13 +121,13 @@ func (d *DB) ClearScrapeFailure(itemID string, kinds ...string) error {
 // 扫描/去重删掉条目时不会级联清理这张表（没有外键），旧版本留下的
 // 失败行会让「待处理」页显示一串裸 item ID，点重试也没有对象。
 func (d *DB) PurgeOrphanScrapeFailures() (int, error) {
-	var has int
+	var has bool
 	if err := d.QueryRow(`SELECT EXISTS(
 		SELECT 1 FROM scrape_failures
 		WHERE NOT EXISTS (SELECT 1 FROM items i WHERE i.id = scrape_failures.item_id))`).Scan(&has); err != nil {
 		return 0, err
 	}
-	if has == 0 {
+	if !has {
 		return 0, nil
 	}
 	res, err := d.Exec(`
@@ -244,6 +244,6 @@ SELECT COUNT(*) FROM (
   SELECT DISTINCT i.id FROM scrape_failures f
   JOIN items i ON i.id = f.item_id
   WHERE i.type IN (?, ?, ?, ?)
-)`, TypeMovie, TypeSeries, TypeSeason, TypeEpisode).Scan(&n)
+) AS failed`, TypeMovie, TypeSeries, TypeSeason, TypeEpisode).Scan(&n)
 	return n, err
 }

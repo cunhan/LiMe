@@ -15,6 +15,12 @@ const searchIndexVersion = "3"
 //
 // 返回值 rebuilt 表示这次执行了全量重建（首次部署或版本变化）。
 func (d *DB) EnsureSearchIndex() (bool, error) {
+	if d.IsPostgres() {
+		// PostgreSQL 没有 FTS5：不建全文索引，搜索自动退回 ILIKE；
+		// pg_trgm 索引由 postgresInit 尽力创建以加速 ILIKE。
+		d.searchReady.Store(false)
+		return false, nil
+	}
 	// 触发器必须用单独的 Exec 执行：迁移文件切割器按分号切分，
 	// BEGIN...END 里的分号会被切坏。
 	stmts := []string{

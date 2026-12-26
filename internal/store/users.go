@@ -110,7 +110,7 @@ func (d *DB) CreateUser(name, passwordHash string, isAdmin bool) (*User, error) 
 
 func (d *DB) GetUserByName(name string) (*User, error) {
 	return d.scanUser(d.QueryRow(
-		`SELECT `+userColumns+` FROM users WHERE name = ?`, name,
+		`SELECT `+userColumns+` FROM users WHERE LOWER(name) = LOWER(?)`, name,
 	))
 }
 

@@ -1146,7 +1146,7 @@ func (d *DB) QueryItems(q ItemQuery) ([]*Item, int, error) {
 				inner += " WHERE " + strings.Join(where, " AND ")
 			}
 			inner += fmt.Sprintf(" ORDER BY rowid LIMIT %d OFFSET %s", cand, offset)
-			sqlText := "SELECT * FROM (" + inner + ") ORDER BY RANDOM() LIMIT " + strconv.Itoa(q.Limit)
+			sqlText := "SELECT * FROM (" + inner + ") AS rand_window ORDER BY RANDOM() LIMIT " + strconv.Itoa(q.Limit)
 			rows, err := d.Query(sqlText, args...)
 			if err != nil {
 				return nil, 0, err
@@ -1339,10 +1339,10 @@ func (d *DB) movieSeriesSortPage(q ItemQuery, rank *searchRank) ([]*Item, bool, 
 		}
 		arm := func(typ string) string {
 			return `SELECT * FROM (SELECT id, ` + sortKeyExpr + ` AS _sk, name AS _nm FROM items INDEXED BY idx_items_movie_series_sort
-WHERE type IN ('Movie', 'Series') AND type = '` + typ + `' ORDER BY ` + order + ` LIMIT ?)`
+WHERE type IN ('Movie', 'Series') AND type = '` + typ + `' ORDER BY ` + order + ` LIMIT ?) AS arm`
 		}
 		sqlText := `SELECT id FROM (` + arm(TypeMovie) + ` UNION ALL ` + arm(TypeSeries) +
-			`) ORDER BY ` + orderOuter + ` LIMIT ? OFFSET ?`
+			`) AS merged ORDER BY ` + orderOuter + ` LIMIT ? OFFSET ?`
 		ids, err = d.queryItemIDs(sqlText, need, need, q.Limit, max0(q.StartIndex))
 	} else {
 		typ := TypeSeries
@@ -1993,7 +1993,7 @@ func buildSearchRank(matchOrder, term string,
 	titleCond string, titleArgs []any,
 	actorCond string, actorArgs []any,
 	genreCond string, genreArgs []any) *searchRank {
-	exactCond := `(items.name COLLATE NOCASE = ? OR items.original_title COLLATE NOCASE = ? OR items.sort_name COLLATE NOCASE = ?)`
+	exactCond := `(LOWER(items.name) = LOWER(?) OR LOWER(items.original_title) = LOWER(?) OR LOWER(items.sort_name) = LOWER(?))`
 	exactArgs := []any{term, term, term}
 	prefixCond := `(items.name LIKE ? OR items.original_title LIKE ? OR items.sort_name LIKE ?)`
 	prefix := term + "%"
@@ -2434,7 +2434,7 @@ func (d *DB) similarItems(itemID string, limit int) ([]*Item, error) {
 	// 冷缓存下候选行数一多就慢。先取 id 后只回表最终 limit 条。
 	rows, err := d.Query(`WITH `+strings.Join(ctes, ",\n")+`
 		SELECT i.id FROM g
-		CROSS JOIN items i INDEXED BY idx_items_sim_cover ON i.id = g.item_id
+		JOIN items i INDEXED BY idx_items_sim_cover ON i.id = g.item_id
 		`+peopleJoin+`
 		WHERE i.type IN ('Movie', 'Series') AND i.type = ? AND i.id <> ?
 		ORDER BY (`+score+`) DESC, i.community_rating DESC, i.created_at DESC
@@ -2543,6 +2543,6 @@ SELECT COUNT(*) FROM (
   JOIN items s ON s.id = e.series_id
   JOIN items se ON se.id = e.season_id
   WHERE e.type = 'Episode' AND e.scraped_at > 0 AND s.tmdb_id <> ''
-)`).Scan(&n)
+) AS stills`).Scan(&n)
 	return n, err
 }

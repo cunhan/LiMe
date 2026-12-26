@@ -51,23 +51,21 @@ func (d *DB) RecordSourceTombstone(ds *DeletedSource) error {
 	}
 	defer tx.Rollback()
 
-	res, err := tx.Exec(`
+	// 用 RETURNING id 代替 LastInsertId()：PostgreSQL 驱动不支持 LastInsertId。
+	var id int64
+	if err := tx.QueryRow(`
 INSERT INTO source_tombstones (
   library_id, item_id, item_type, strm_path, drive_id, cloud_file_id, sha1_etag,
   name, original_title, tmdb_id, code, series_id, season_id,
   index_number, parent_index_number, image_path, backdrop_path, overview,
   official_rating, people, genres, community_rating, production_year, removed_at
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+RETURNING id`,
 		ds.LibraryID, ds.ItemID, ds.ItemType, ds.StrmPath, ds.DriveID, ds.CloudFileID, ds.SHA1ETag,
 		ds.Name, ds.OriginalTitle, ds.TmdbID, code, ds.SeriesID, ds.SeasonID,
 		ds.IndexNumber, ds.ParentIndexNumber, ds.ImagePath, ds.BackdropPath, ds.Overview,
 		ds.OfficialRating, ds.People, ds.Genres, ds.CommunityRating, ds.ProductionYear,
-		time.Now().Unix())
-	if err != nil {
-		return err
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
+		time.Now().Unix()).Scan(&id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`

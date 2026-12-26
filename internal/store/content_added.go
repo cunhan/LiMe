@@ -6,6 +6,9 @@ package store
 //
 // 触发器不能放迁移文件里（迁移按分号切分）。每次 Migrate 重建，覆盖所有写入路径。
 func (d *DB) EnsureItemLastContentAdded() error {
+	if d.IsPostgres() {
+		return d.ensureItemLastContentAddedPG()
+	}
 	stmts := []string{
 		`DROP TRIGGER IF EXISTS items_series_last_content_ai`,
 		`CREATE TRIGGER items_series_last_content_ai

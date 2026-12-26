@@ -174,6 +174,6 @@ SELECT COUNT(*) FROM (
   SELECT tmdb_id, type FROM items
   WHERE tmdb_id IS NOT NULL AND tmdb_id <> '' AND type IN (?, ?)
   GROUP BY tmdb_id, type HAVING COUNT(*) > 1
-)`, TypeMovie, TypeSeries).Scan(&n)
+) AS dup`, TypeMovie, TypeSeries).Scan(&n)
 	return n, err
 }

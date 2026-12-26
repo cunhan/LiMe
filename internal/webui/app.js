@@ -2983,7 +2983,7 @@
   // ---------- 系统 ----------
   async function renderSystem() {
     $('#crumb').textContent = '系统';
-    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, segLibs, segTargets, sourcePref, sourceName] = await Promise.all([
+    const [info, cfg, scan, settings, backdrops, posters, stills, failures, tasks, stats, segLibs, segTargets, sourcePref, sourceName, dbInfo] = await Promise.all([
       api('/System/Info'),
       api('/System/Configuration'),
       api('/web/api/scan'),
@@ -2998,6 +2998,7 @@
       api('/web/api/segments/targets').catch(() => null),
       api('/web/api/source-preference').catch(() => null),
       api('/web/api/source-name-format').catch(() => null),
+      api('/web/api/database').catch(() => null),
     ]);
     const fc = (k) => (failures.Counts && failures.Counts[k]) || 0;
     // 版本检查要请求 GitHub，首次打开会额外等一会；先渲染「检查中…」，
@@ -3052,6 +3053,7 @@
         <button data-action="sys-tab" data-tab="basic" class="active">常规</button>
         <button data-action="sys-tab" data-tab="scrape">刮削与图片</button>
         <button data-action="sys-tab" data-tab="playback">播放</button>
+        <button data-action="sys-tab" data-tab="database">数据库</button>
         <button data-action="sys-tab" data-tab="advanced">高级</button>
       </div>
       <div class="panel" data-sys="basic"><h3>服务器</h3><div class="kv">${infoRows}</div></div>
@@ -3517,6 +3519,9 @@
         </div>
         <p class="muted" style="margin:8px 0 0">刮削/回填过程中失败过的条目会记在这里，修好后自动消失。「缺背景图」多半是 TMDB 本身只有海报、没有背景图，不是下载失败。</p>
       </div>
+      <div class="panel" data-sys="database"><h3>数据库</h3>
+        <div id="dbPanel"><p class="muted">正在读取数据库配置…</p></div>
+      </div>
       <div class="panel" data-sys="advanced"><h3>图片与缓存</h3>
         <div class="kv" id="storageRows">${storageRowsHTML(state.storage)}</div>
         <div class="row" style="margin-top:12px">
@@ -3541,6 +3546,7 @@
         </details>
       </div>`;
     applySystemTab();
+    paintDatabasePanel(dbInfo);
     paintSourceNamePreview();
     loadStoragePanel(true);
     scheduleSegTargetPoll(segTargets);
@@ -3562,6 +3568,306 @@
           : (u.HasUpdate ? `${u.Latest} · 有新版本` : `${u.Latest} · 已是最新`);
     };
     api('/web/api/update-check').then((u) => paintUpdate(u, 0)).catch(() => {});
+  }
+
+  // ---------- 数据库设置 / SQLite → PostgreSQL 迁移 ----------
+  let dbPollTimer = 0;
+  let dbPollBusy = false;
+
+  function stopDbPoll() {
+    if (dbPollTimer) {
+      clearInterval(dbPollTimer);
+      dbPollTimer = 0;
+    }
+  }
+
+  function setDbMsg(text, cls) {
+    const el = $('#dbMsg');
+    if (!el) {
+      if (text) toast(text, cls === 'err');
+      return;
+    }
+    el.textContent = text || '';
+    el.className = 'db-msg' + (cls ? ' ' + cls : '');
+  }
+
+  function collectDbForm() {
+    const val = (id) => {
+      const el = document.getElementById(id);
+      return el ? (el.value || '').trim() : '';
+    };
+    const port = parseInt(val('dbPort') || '5432', 10);
+    return {
+      Engine: val('dbEngine') || 'sqlite',
+      Host: val('dbHost'),
+      Port: Number.isFinite(port) && port > 0 ? port : 5432,
+      Database: val('dbDatabase'),
+      User: val('dbUser'),
+      Password: ($('#dbPassword') && $('#dbPassword').value) || '',
+      SSLMode: val('dbSslMode') || 'disable',
+      URL: val('dbUrl'),
+      SwitchAfter: !!(document.getElementById('dbSwitchAfter') && document.getElementById('dbSwitchAfter').checked),
+    };
+  }
+
+  function syncDatabaseFields() {
+    const sel = document.getElementById('dbEngine');
+    const pg = !!(sel && sel.value === 'postgres');
+    document.querySelectorAll('.db-pg-field').forEach((el) => {
+      el.style.display = pg ? '' : 'none';
+    });
+  }
+
+  function paintDatabasePanel(db) {
+    stopDbPoll();
+    const host = document.getElementById('dbPanel');
+    if (!host) return;
+    if (!db) {
+      host.innerHTML = '<p class="muted">数据库配置读取失败，请刷新页面重试。</p>';
+      return;
+    }
+    const c = db.Config || {};
+    const locked = !!db.EnvLocked;
+    const activeEngine = (db.ActiveEngine || '').toLowerCase() === 'postgres' ? 'postgres' : 'sqlite';
+    const activePg = activeEngine === 'postgres';
+    const engine = (c.Engine || 'sqlite').toLowerCase() === 'postgres' ? 'postgres' : 'sqlite';
+    const sourceText = db.Source === 'env'
+      ? '环境变量 LIME_DATABASE_URL（优先级最高）'
+      : db.Source === 'file'
+        ? '配置文件 database.json'
+        : '默认 SQLite';
+    const statusRows = [
+      ['当前引擎', activePg ? 'PostgreSQL' : 'SQLite'],
+      ['配置来源', sourceText],
+      ['配置文件', db.ConfigFile || '—'],
+      ['SQLite 文件', db.SQLitePath || '—'],
+    ];
+    if (locked && db.EnvURL) statusRows.push(['环境变量', db.EnvURL]);
+    const statusHTML = statusRows
+      .map(([k, v]) => `<div><b>${esc(k)}</b><span>${esc(v)}</span></div>`).join('');
+    const dis = locked ? 'disabled' : '';
+    const ssl = c.SSLMode || 'disable';
+    const sslOpts = [
+      ['disable', 'disable（不加密，本机/内网常用）'],
+      ['prefer', 'prefer（优先 TLS，失败回退明文）'],
+      ['require', 'require（强制 TLS，不校验证书）'],
+      ['verify-full', 'verify-full（校验证书与主机名）'],
+    ].map(([v, label]) => `<option value="${v}" ${ssl === v ? 'selected' : ''}>${label}</option>`).join('');
+    const pwPlaceholder = c.PasswordSet ? '已保存，留空保持不变' : '数据库密码';
+    const switchedPending = engine === 'postgres' && !activePg;
+
+    host.innerHTML = `
+      <div class="kv">${statusHTML}</div>
+      ${locked ? `<p class="db-note muted">数据库连接由环境变量 <b>LIME_DATABASE_URL</b> 固定，面板中的保存与迁移入口已锁定；要切换请修改环境变量并重启 LiMe。</p>` : ''}
+      <div class="db-sub">连接设置</div>
+      <div class="sys-form">
+        <label class="field"><span>数据库类型</span>
+          <select id="dbEngine" ${dis}>
+            <option value="sqlite" ${engine === 'sqlite' ? 'selected' : ''}>SQLite（内置单文件，默认）</option>
+            <option value="postgres" ${engine === 'postgres' ? 'selected' : ''}>PostgreSQL（外部数据库）</option>
+          </select>
+        </label>
+        <label class="field db-pg-field"><span>主机</span>
+          <input id="dbHost" value="${esc(c.Host || '')}" placeholder="127.0.0.1" autocomplete="off" ${dis}>
+        </label>
+        <label class="field db-pg-field short"><span>端口</span>
+          <input id="dbPort" type="number" min="1" max="65535" value="${esc(c.Port || 5432)}" ${dis}>
+        </label>
+        <label class="field db-pg-field"><span>数据库名</span>
+          <input id="dbDatabase" value="${esc(c.Database || '')}" placeholder="lime" autocomplete="off" ${dis}>
+        </label>
+        <label class="field db-pg-field"><span>用户名</span>
+          <input id="dbUser" value="${esc(c.User || '')}" placeholder="lime" autocomplete="off" ${dis}>
+        </label>
+        <label class="field db-pg-field"><span>密码</span>
+          <input id="dbPassword" type="password" value="" placeholder="${esc(pwPlaceholder)}" autocomplete="new-password" ${dis}>
+        </label>
+        <label class="field db-pg-field"><span>SSL 模式</span>
+          <select id="dbSslMode" ${dis}>${sslOpts}</select>
+        </label>
+        <label class="field db-pg-field wide"><span>连接串</span>
+          <input id="dbUrl" value="${esc(c.URL || '')}" placeholder="postgres://user:pass@host:5432/lime?sslmode=disable（选填，填写后忽略上面的分项）" autocomplete="off" ${dis}>
+        </label>
+      </div>
+      <div class="sys-actions">
+        <button data-action="db-test" ${dis}>测试连接</button>
+        <button class="primary" data-action="db-save" ${dis}>保存配置</button>
+        <span id="dbMsg" class="db-msg"></span>
+      </div>
+      <p class="db-note muted">选 SQLite 保存即可切回内置单文件数据库。保存只写入 ${esc(db.ConfigFile || 'database.json')}，不会热切换，重启 LiMe 后生效；当前运行实例在重启前仍使用原数据库。</p>
+      ${activePg ? `
+      <div class="db-sub">关于迁移</div>
+      <p class="db-note muted">当前已经在 PostgreSQL 上运行。如需回到 SQLite，把数据库类型改为 SQLite 并保存后重启即可（PostgreSQL 中的数据不会自动回写）。</p>` : `
+      <div class="db-sub">从 SQLite 迁移到 PostgreSQL</div>
+      ${switchedPending ? '<p class="db-msg ok">数据库配置已指向 PostgreSQL，重启 LiMe 后即可启用；如尚未迁移数据，请先完成下方迁移再重启。</p>' : ''}
+      <ol class="db-guide">
+        <li>准备一个<strong>空的</strong> PostgreSQL 数据库和账号（需要建表、建索引、创建函数与触发器的权限）。</li>
+        <li>在上面填好连接信息并点「测试连接」，确认返回「连接成功」且业务表为空。</li>
+        <li>迁移会按外键顺序复制全部表，并校验行数、重置自增序列；期间 SQLite 仍可读，但建议先暂停扫描、刮削等写入任务。</li>
+        <li>迁移成功后重启 LiMe 切到 PostgreSQL；原 SQLite 文件会保留，可作为备份回退。</li>
+      </ol>
+      ${locked ? '' : `
+      <div class="sys-actions">
+        <label class="check-field">
+          <input type="checkbox" id="dbSwitchAfter" checked>
+          <span>迁移成功后自动把配置切换到 PostgreSQL</span>
+        </label>
+        <button class="primary" data-action="db-migrate" id="dbMigrateBtn">开始迁移</button>
+      </div>`}
+      <div id="dbMigrateBox" class="db-migrate"></div>`}
+    `;
+    syncDatabaseFields();
+    const mig = db.Migration || {};
+    paintDatabaseMigrate(mig);
+    if (mig.Running) startDbMigratePolling();
+  }
+
+  function paintDatabaseMigrate(m) {
+    const box = document.getElementById('dbMigrateBox');
+    const btn = document.getElementById('dbMigrateBtn');
+    const chk = document.getElementById('dbSwitchAfter');
+    if (!box) return;
+    const running = !!(m && m.Running);
+    if (btn) btn.disabled = running;
+    if (chk) chk.disabled = running;
+    if (!m || (!running && !m.Step && !m.FinishedAt && !m.Error)) {
+      box.innerHTML = '';
+      return;
+    }
+    const STEP_LABEL = {
+      prepare: '连接目标库', schema: '创建表结构', copy: '复制数据',
+      verify: '校验行数与自增序列', done: '完成', error: '失败',
+    };
+    const stepText = STEP_LABEL[m.Step] || m.Step || '';
+    let pct = 0;
+    if (m.Step === 'copy' && m.Total > 0) pct = Math.min(100, Math.round((m.Done || 0) * 100 / m.Total));
+    else if (!running && !m.Error && (m.Step === 'verify' || m.Step === 'done' || m.FinishedAt)) pct = 100;
+    else if (m.Step === 'verify') pct = 100;
+    const statusText = m.Error
+      ? `迁移失败：${m.Error}`
+      : (m.Message || (running ? `迁移中：${stepText}` : stepText));
+    const lines = [];
+    if (running) {
+      if (m.Step === 'copy' && m.Table) {
+        lines.push(`当前表：${m.Table}${m.Total > 0 ? ` · 已复制 ${m.Done || 0} / ${m.Total} 行` : ''}`);
+      } else if (stepText) {
+        lines.push(`当前阶段：${stepText}`);
+      }
+    }
+    if (m.Switched) lines.push('database.json 已切换为 PostgreSQL，重启 LiMe 后生效');
+    if (!running && !m.Error && m.FinishedAt) lines.push(`完成时间：${fmtUnix(m.FinishedAt)}`);
+    const tables = Array.isArray(m.Tables) ? m.Tables : [];
+    let tableHTML = '';
+    if (tables.length) {
+      const rows = tables.map((t) => `<div><b>${esc(t.Table)}</b><span>${t.Rows} 行</span></div>`).join('');
+      tableHTML = `<details class="db-tables" style="margin-top:8px">
+        <summary class="muted">各表复制行数（${tables.length} 张表）</summary>
+        <div class="kv">${rows}</div>
+      </details>`;
+    }
+    box.innerHTML = `
+      <div class="db-msg ${m.Error ? 'err' : (running ? '' : 'ok')}">${esc(statusText)}</div>
+      <div class="progress"><i style="width:${pct}%"></i></div>
+      ${lines.map((l) => `<p class="db-note muted">${esc(l)}</p>`).join('')}
+      ${tableHTML}`;
+  }
+
+  async function reloadDatabasePanel() {
+    const db = await api('/web/api/database').catch(() => null);
+    paintDatabasePanel(db);
+  }
+
+  async function handleDatabaseTest(btn) {
+    const payload = collectDbForm();
+    if (payload.Engine !== 'postgres') {
+      setDbMsg('SQLite 为内置数据库，无需连接测试', 'ok');
+      return;
+    }
+    setDbMsg('正在测试连接…', '');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api('/web/api/database/test', { method: 'POST', body: JSON.stringify(payload) });
+      setDbMsg(r.Message || (r.OK ? '连接成功' : '连接失败'), r.OK ? 'ok' : 'err');
+      if (r.OK && r.Redacted) toast(`连接成功：${r.Redacted}`);
+    } catch (e) {
+      setDbMsg('测试失败：' + e.message, 'err');
+    } finally {
+      if (btn && document.body.contains(btn)) btn.disabled = false;
+    }
+  }
+
+  async function handleDatabaseSave(btn) {
+    const payload = collectDbForm();
+    setDbMsg('正在保存…', '');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api('/web/api/database', { method: 'PUT', body: JSON.stringify(payload) });
+      toast(r.Message || '数据库配置已保存，重启 LiMe 后生效');
+      await reloadDatabasePanel();
+      setDbMsg(`${r.Message || '数据库配置已保存'}（当前运行实例仍使用原数据库）`, 'ok');
+    } catch (e) {
+      setDbMsg('保存失败：' + e.message, 'err');
+      toast('保存失败：' + e.message, true);
+    } finally {
+      if (btn && document.body.contains(btn)) btn.disabled = false;
+    }
+  }
+
+  async function handleDatabaseMigrateStart(btn) {
+    const payload = collectDbForm();
+    payload.Engine = 'postgres';
+    const tip = payload.SwitchAfter
+      ? '将把当前 SQLite 数据迁移到目标 PostgreSQL，成功后自动切换数据库配置（需重启 LiMe 生效）。迁移期间建议暂停扫描和刮削。继续？'
+      : '将把当前 SQLite 数据迁移到目标 PostgreSQL（不切换配置）。迁移期间建议暂停扫描和刮削。继续？';
+    if (typeof window.confirm === 'function' && !window.confirm(tip)) return;
+    if (btn) btn.disabled = true;
+    setDbMsg('');
+    try {
+      await api('/web/api/database/migrate', { method: 'POST', body: JSON.stringify(payload) });
+      const box = document.getElementById('dbMigrateBox');
+      if (box) box.innerHTML = '<div class="db-msg muted">迁移已启动，正在准备…</div><div class="progress"><i style="width:0%"></i></div>';
+      startDbMigratePolling();
+    } catch (e) {
+      setDbMsg('无法开始迁移：' + e.message, 'err');
+      toast('无法开始迁移：' + e.message, true);
+      if (btn && document.body.contains(btn)) btn.disabled = false;
+    }
+  }
+
+  function startDbMigratePolling() {
+    stopDbPoll();
+    dbPollBusy = false;
+    const tick = async () => {
+      const box = document.getElementById('dbMigrateBox');
+      if (!box) {
+        stopDbPoll();
+        return;
+      }
+      if (dbPollBusy) return;
+      dbPollBusy = true;
+      let m = null;
+      try {
+        m = await api('/web/api/database/migrate');
+      } catch (e) {
+        dbPollBusy = false;
+        return;
+      }
+      dbPollBusy = false;
+      if (!m) return;
+      paintDatabaseMigrate(m);
+      if (!m.Running) {
+        stopDbPoll();
+        if (m.Error) {
+          toast('迁移失败：' + m.Error, true);
+        } else {
+          toast(m.Switched ? '迁移完成，数据库配置已切换到 PostgreSQL，请重启 LiMe' : '数据迁移完成');
+        }
+        await reloadDatabasePanel();
+        paintDatabaseMigrate(m);
+      }
+    };
+    dbPollTimer = setInterval(tick, 800);
+    tick();
   }
 
   function storageRowsHTML(s) {
@@ -3864,6 +4170,15 @@
       case 'sys-tab':
         state.systemTab = el.dataset.tab || 'basic';
         applySystemTab();
+        break;
+      case 'db-test':
+        await handleDatabaseTest(el);
+        break;
+      case 'db-save':
+        await handleDatabaseSave(el);
+        break;
+      case 'db-migrate':
+        await handleDatabaseMigrateStart(el);
         break;
       case 'attention-tab':
         state.attentionTab = el.dataset.tab || 'notmdb';
@@ -5374,6 +5689,10 @@
   });
 
   document.addEventListener('change', (e) => {
+    if (e.target.id === 'dbEngine') {
+      syncDatabaseFields();
+      return;
+    }
     if (e.target.id === 'logLevel') {
       state.logLevel = e.target.value;
       paintLogRows();

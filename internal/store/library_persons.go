@@ -9,6 +9,9 @@ import "strings"
 //
 // 触发器每次启动都重建，方便后续版本更新定义。
 func (d *DB) EnsureLibraryPersonsIndex() error {
+	if d.IsPostgres() {
+		return d.ensureLibraryPersonsPG()
+	}
 	stmts := []string{
 		`DROP TRIGGER IF EXISTS library_persons_ip_ai`,
 		`CREATE TRIGGER library_persons_ip_ai AFTER INSERT ON item_persons
@@ -108,22 +111,22 @@ func (d *DB) ListLibraryPersons(libraryID, search string, start, limit int) ([]P
 	if err := d.QueryRow(`
 SELECT COUNT(*)
 FROM library_persons lp
-JOIN persons p ON p.name = lp.name COLLATE NOCASE
+JOIN persons p ON LOWER(p.name) = LOWER(lp.name)
 WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
-	order := "lp.name COLLATE NOCASE"
+	order := "LOWER(lp.name)"
 	orderArgs := []any{}
 	if s != "" {
-		order = `CASE WHEN lp.name COLLATE NOCASE = ? THEN 0
+		order = `CASE WHEN LOWER(lp.name) = LOWER(?) THEN 0
 			WHEN lp.name LIKE ? ESCAPE '\' THEN 1 ELSE 2 END, ` + order
 		orderArgs = append(orderArgs, s, likePrefix(s))
 	}
 	sqlText := `
 SELECT p.id, p.name, p.image_url, lp.created_at
 FROM library_persons lp
-JOIN persons p ON p.name = lp.name COLLATE NOCASE
+JOIN persons p ON LOWER(p.name) = LOWER(lp.name)
 WHERE ` + where + `
 ORDER BY ` + order
 	pageArgs := append(append([]any(nil), args...), orderArgs...)

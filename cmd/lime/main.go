@@ -164,31 +164,42 @@ func main() {
 	if dbPath == "" {
 		dbPath = filepath.Join(cfg.DataDir, "lime.db")
 	}
+	dbCfg := config.LoadDBConfig(cfg.DataDir)
+	dbDesc := "sqlite:" + dbPath
+	if dbCfg.IsPostgres() {
+		dbDesc = "postgres:" + dbCfg.RedactedDSN()
+	}
 	logger.Info("LiMe starting", "event", "startup.begin",
-		"version", version.Version, "protocol", cfg.Version, "http", cfg.HTTPAddr, "data", cfg.DataDir, "db", dbPath,
+		"version", version.Version, "protocol", cfg.Version, "http", cfg.HTTPAddr, "data", cfg.DataDir, "db", dbDesc,
 		"log_level", logbuf.LevelName(logbuf.LevelVar().Level()), "log_dir", cfg.LogDir,
 		"libraries_env", len(cfg.Libraries), "scan_on_start", cfg.ScanOnStart,
 		"realtime", cfg.RealtimeMonitor, "probe", cfg.ProbeEnabled,
 		"scrape", len(cfg.TMDBAPIKeys) > 0, "backup_at", cfg.BackupDailyAt)
 
-	db, err := store.Open(dbPath, store.OpenOptions{
-		CacheMB: cfg.SQLiteCacheMB,
-		MmapMB:  cfg.SQLiteMmapMB,
-	})
+	var db *store.DB
+	var err error
+	if dbCfg.IsPostgres() {
+		db, err = store.OpenPostgres(dbCfg.DSN(), store.OpenOptions{PoolSize: 8})
+	} else {
+		db, err = store.Open(dbPath, store.OpenOptions{
+			CacheMB: cfg.SQLiteCacheMB,
+			MmapMB:  cfg.SQLiteMmapMB,
+		})
+	}
 	if err != nil {
-		logger.Error("open database", "err", err)
+		logger.Error("open database", "db", dbDesc, "err", err)
 		os.Exit(1)
 	}
 	defer db.Close()
 
-	logger.Info("database migrating", "event", "db.migrate.start")
+	logger.Info("database migrating", "event", "db.migrate.start", "engine", db.DialectName())
 	migrateStart := time.Now()
 	if err := db.Migrate(); err != nil {
 		logger.Error("migrate", "event", "db.migrate.error", "err", err)
 		os.Exit(1)
 	}
 	logger.Info("database ready", "event", "db.migrate.done",
-		"dur", time.Since(migrateStart).Round(time.Millisecond).String())
+		"engine", db.DialectName(), "dur", time.Since(migrateStart).Round(time.Millisecond).String())
 	// 历史数据修复/清理（已播回填、tombstone、孤儿条目）放到后台独占任务执行，
 	// 不阻塞 HTTP 启动；具体见 runStartupMaintenance。
 
@@ -469,7 +480,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("LiMe listening", "event", "startup.ready", "addr", cfg.HTTPAddr, "data", cfg.DataDir, "db", dbPath)
+		logger.Info("LiMe listening", "event", "startup.ready", "addr", cfg.HTTPAddr, "data", cfg.DataDir, "db", dbDesc, "engine", db.DialectName())
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("listen", "err", err)
 			os.Exit(1)

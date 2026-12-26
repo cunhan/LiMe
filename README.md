@@ -389,8 +389,9 @@ healthcheck:
   保存即时生效；地理库可在面板里一键下载
 - 刮削失败：按接口错误 / 404 / 海报 / 背景图分类，支持 CSV 导出
 - 通知：Telegram 播放通知配置 + 测试消息
-- 系统：按「常规 / 刮削与图片 / 播放 / 高级」分组，包含服务器信息、扫描与实时监控、
-  定时任务、最近任务历史、TMDB 与图片尺寸、单集封面、卡顿阈值、图片清理、运行诊断
+- 系统：按「常规 / 刮削与图片 / 播放 / 数据库 / 高级」分组，包含服务器信息、扫描与实时监控、
+  定时任务、最近任务历史、TMDB 与图片尺寸、单集封面、卡顿阈值、图片清理、运行诊断、
+  **数据库设置**（切换 SQLite / PostgreSQL、测试连接、SQLite → PostgreSQL 迁移向导）
 - **播放设置**：起播加速（跟跳 / DirectStreamUrl 三态）、播放端点鉴权、多人同播
   （模式 + 反代入口 + 反代域名），保存即时生效，不用改 compose 或重启
 - **运行日志**：同时写 stdout 和 `/data/logs/lime.log`（按大小轮转），进程重启后仍保留；
@@ -579,6 +580,7 @@ mdc_ng 需要一个 Emby/Jellyfin 地址、API Key 和 `userId`：
 | `LIME_ADMIN_PASSWORD` | 初始管理员密码（仅首次生效） | `change-me` |
 | `LIME_HTTP_ADDR` | 监听地址 | `:886` |
 | `LIME_DATA_DIR` | 数据目录（SQLite、缓存） | `./data` |
+| `LIME_DATABASE_URL` | PostgreSQL 连接串（如 `postgres://lime:pass@db:5432/lime?sslmode=disable`）；设置后优先于 `database.json` 和面板配置 | 空（使用 SQLite） |
 | `LIME_BACKUP_DIR` | 数据库每日快照输出目录，留空写数据目录；可指到独立挂载点 | 空 |
 | `LIME_LOG_LEVEL` | 日志级别：`debug` / `info` / `warn` / `error` | `info` |
 | `LIME_LOG_DIR` | 日志文件目录（写 `lime.log` 并按大小轮转） | `<数据目录>/logs` |
@@ -635,6 +637,24 @@ mdc_ng 需要一个 Emby/Jellyfin 地址、API Key 和 `userId`：
 > `LIME_REWRITE_LOCAL` / `LIME_REWRITE_PUBLIC` 可以只写 `host:port`，也可以带 scheme
 > （如 `https://pan.example.com`）。客户端来自私有网段时用 LOCAL，公网时用 PUBLIC。
 > 只改写 `LIME_REWRITE_FROM` 指定的 host，其他地址原样透传。
+
+### PostgreSQL 数据库（可选）
+
+默认使用数据目录下的 SQLite 单文件，零配置开箱即用；数据量较大或多实例/容器反复重建时
+可以改用 PostgreSQL。运维面板 → 系统 → **数据库** 里选择数据库类型、填写连接参数，
+点「测试连接」确认可达后保存，**重启 LiMe 生效**（不会热切换）。
+
+- 配置保存在 `<数据目录>/database.json`（权限 0600，含数据库密码）；环境变量
+  `LIME_DATABASE_URL` 优先级最高，设置后面板里为只读锁定状态。
+- **从 SQLite 迁移**：先在面板填好 PostgreSQL 连接信息并测试连接；目标库需要**空库**
+  （或只有 LiMe 表结构且无业务数据）。点击「开始迁移」后按外键顺序复制全部表，校验行数
+  并重置自增序列；迁移期间旧 SQLite 可继续读取，但建议先暂停扫描、刮削等写入任务。
+  勾选「迁移成功后自动切换到 PostgreSQL」会在完成后改写 `database.json`，重启即切换；
+  原 SQLite 文件会保留，作为备份可随时切回。
+- PostgreSQL 模式下 **不支持内置备份**（面板备份 / 定时备份会明确提示），请用 `pg_dump`
+  定期备份；全文搜索退化为 `ILIKE`（可选 `pg_trgm` 扩展加速，需数据库账号有建扩展权限）。
+- 文本排序使用 PostgreSQL 数据库自身的 collation，与 SQLite 的字节序可能略有差异，
+  迁移后中文标题在同拼音排序键下顺序可能有细微变化。
 
 ### 挂载 STRM 目录并配置媒体库
 

@@ -7,6 +7,9 @@ const itemGenresBackfillKey = "item_genres_backfill"
 // INSERT OR IGNORE ... SELECT 遇到同一条 SELECT 里的重复行仍可能报
 // UNIQUE 错误。
 func (d *DB) EnsureItemGenresIndex() error {
+	if d.IsPostgres() {
+		return d.ensureItemGenresPG()
+	}
 	stmts := []string{
 		`DROP TRIGGER IF EXISTS item_genres_ai`,
 		`CREATE TRIGGER item_genres_ai AFTER INSERT ON items
@@ -63,12 +66,22 @@ func (d *DB) BackfillItemGenres() (int, error) {
 		for _, id := range ids {
 			args = append(args, id)
 		}
-		res, err := d.Exec(`
+		insertSQL := `
 INSERT OR IGNORE INTO item_genres (item_id, genre)
 SELECT i.id, TRIM(CAST(g.value AS TEXT))
 FROM items i, json_each(CASE WHEN json_valid(i.genres) THEN i.genres ELSE '[]' END) g
-WHERE i.id IN (`+placeholders(len(ids))+`)
-  AND TRIM(COALESCE(CAST(g.value AS TEXT), '')) <> ''`, args...)
+WHERE i.id IN (` + placeholders(len(ids)) + `)
+  AND TRIM(COALESCE(CAST(g.value AS TEXT), '')) <> ''`
+		if d.IsPostgres() {
+			insertSQL = `
+INSERT INTO item_genres (item_id, genre)
+SELECT i.id, TRIM(e.value)
+FROM items i, LATERAL jsonb_array_elements_text(lime_json_array(i.genres)) AS e(value)
+WHERE i.id IN (` + placeholders(len(ids)) + `)
+  AND TRIM(COALESCE(e.value, '')) <> ''
+ON CONFLICT DO NOTHING`
+		}
+		res, err := d.Exec(insertSQL, args...)
 		if err != nil {
 			return total, err
 		}

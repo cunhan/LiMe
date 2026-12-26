@@ -5,6 +5,9 @@ package store
 // 只在标记真正变化时回写，正常入库不产生额外写入。相似推荐的部分覆盖索引
 // idx_items_sim_cover 依赖这两列，查询才能只读索引不回主表。
 func (d *DB) EnsureItemSimFlags() error {
+	if d.IsPostgres() {
+		return d.ensureItemSimFlagsPG()
+	}
 	stmts := []string{
 		`DROP TRIGGER IF EXISTS items_sim_flags_ai`,
 		`CREATE TRIGGER items_sim_flags_ai AFTER INSERT ON items

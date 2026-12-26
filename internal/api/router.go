@@ -98,6 +98,12 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /web/api/update-check", h.webUpdateCheck)
 	mux.HandleFunc("GET /web/api/settings", h.webSettings)
 	mux.HandleFunc("PUT /web/api/settings", h.webSettings)
+	// 数据库设置与 SQLite → PostgreSQL 迁移向导。
+	mux.HandleFunc("GET /web/api/database", h.webDatabase)
+	mux.HandleFunc("PUT /web/api/database", h.webDatabase)
+	mux.HandleFunc("POST /web/api/database/test", h.webDatabaseTest)
+	mux.HandleFunc("GET /web/api/database/migrate", h.webDatabaseMigrate)
+	mux.HandleFunc("POST /web/api/database/migrate", h.webDatabaseMigrate)
 	// 非管理员 WebUI 读取只读展示配置（目前只有剧集默认视图）。
 	mux.HandleFunc("GET /web/api/ui-config", h.webUIConfig)
 	mux.HandleFunc("POST /web/api/backup", h.webBackup)

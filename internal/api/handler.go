@@ -30,13 +30,16 @@ type realtimeMonitor interface {
 }
 
 type Handler struct {
-	cfg      config.Config
-	db       *store.DB
-	log      *slog.Logger
-	scanner  *library.Scanner
-	scraper  *scrape.Scraper
-	realtime realtimeMonitor
-	prober   *probe.Prober
+	cfg config.Config
+	db  *store.DB
+	log *slog.Logger
+	// SQLite → PostgreSQL 迁移状态（面板「数据库」页轮询）。
+	dbMigrateMu    sync.Mutex
+	dbMigrateState databaseMigrateStatus
+	scanner        *library.Scanner
+	scraper        *scrape.Scraper
+	realtime       realtimeMonitor
+	prober         *probe.Prober
 	// 访问 115/PanSave 的全局硬上限，和探测、片头片尾共用。
 	limiter  *upstream.Limiter
 	sessions *sessionHub

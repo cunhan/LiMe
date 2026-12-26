@@ -7,12 +7,12 @@ import "lime/internal/pinyin"
 // 返回补全的行数。
 func (d *DB) BackfillPinyin() (int, error) {
 	// 正常库 sort_key 早已补齐，先只读判断避免空 UPDATE 长时间占写锁。
-	var pending int
+	var pending bool
 	if err := d.QueryRow(`SELECT EXISTS(
 		SELECT 1 FROM items WHERE sort_key = '')`).Scan(&pending); err != nil {
 		return 0, err
 	}
-	if pending == 0 {
+	if !pending {
 		return 0, nil
 	}
 	// 季/集不需要拼音，排序键直接沿用排序名，一条 SQL 批量处理。

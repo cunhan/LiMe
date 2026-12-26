@@ -119,7 +119,7 @@ func (d *DB) PersonImageURLsByIDs(ids []string) (map[string]string, error) {
 
 func (d *DB) PersonImageByName(name string) (*PersonImage, error) {
 	return scanPersonImage(d.QueryRow(
-		`SELECT id, name, image_url FROM persons WHERE name = ? COLLATE NOCASE LIMIT 1`, name))
+		`SELECT id, name, image_url FROM persons WHERE LOWER(name) = LOWER(?) LIMIT 1`, name))
 }
 
 // SetPersonImage 更新演员头像地址（mdc_ng 等刮削器写回本地头像时用）。
@@ -186,7 +186,7 @@ func (d *DB) PersonNamesMatching(search, mode string, actorOnly bool, limit int)
 		where = append(where, `p.name LIKE ? ESCAPE '\'`)
 		args = append(args, likeContains(s))
 	default: // exact 以及未知值都按精确处理，避免退化成模糊匹配
-		where = append(where, "p.name = ? COLLATE NOCASE")
+		where = append(where, "LOWER(p.name) = LOWER(?)")
 		args = append(args, s)
 	}
 	if actorOnly {
@@ -198,7 +198,7 @@ func (d *DB) PersonNamesMatching(search, mode string, actorOnly bool, limit int)
 		limit = 10
 	}
 	rows, err := d.Query(`SELECT p.name FROM persons p WHERE `+strings.Join(where, " AND ")+
-		` ORDER BY p.name COLLATE NOCASE LIMIT ?`, append(args, limit)...)
+		` ORDER BY LOWER(p.name) LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -253,11 +253,11 @@ func (d *DB) ListPersonsInLibraries(search string, start, limit int, libraryIDs 
 		return nil, 0, err
 	}
 
-	order := `p.name COLLATE NOCASE`
+	order := `LOWER(p.name)`
 	orderArgs := []any{}
 	if s != "" {
 		// 演员搜索先按匹配度：完全相等 > 开头 > 包含，再按名字。
-		order = `CASE WHEN p.name COLLATE NOCASE = ? THEN 0
+		order = `CASE WHEN LOWER(p.name) = LOWER(?) THEN 0
 			WHEN p.name LIKE ? ESCAPE '\' THEN 1 ELSE 2 END, ` + order
 		orderArgs = append(orderArgs, s, likePrefix(s))
 	}
@@ -360,6 +360,13 @@ SELECT DISTINCT TRIM(json_extract(p.value, '$.Name'))
 FROM items, json_each(CASE WHEN json_valid(items.people) THEN items.people ELSE '[]' END) p
 WHERE json_type(p.value) = 'object'
   AND TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> ''`
+	if d.IsPostgres() {
+		sqlText = `
+SELECT DISTINCT TRIM(p.value->>'Name')
+FROM items, LATERAL jsonb_array_elements(lime_json_array(items.people)) AS p(value)
+WHERE jsonb_typeof(p.value) = 'object'
+  AND TRIM(COALESCE(p.value->>'Name', '')) <> ''`
+	}
 	if where != "" {
 		sqlText += " AND " + where
 	}

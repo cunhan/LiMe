@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,6 +11,9 @@ import (
 // BackupTo 用 VACUUM INTO 写一份一致的数据库快照。
 // 先写 .tmp 再改名，避免中途失败留下半个备份。
 func (d *DB) BackupTo(path string) error {
+	if d.IsPostgres() {
+		return errors.New("PostgreSQL 模式不支持内置数据库备份，请使用 pg_dump")
+	}
 	tmp := path + ".tmp"
 	_ = os.Remove(tmp)
 	if _, err := d.Exec(`VACUUM INTO ?`, tmp); err != nil {
