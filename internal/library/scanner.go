@@ -129,8 +129,10 @@ type Scanner struct {
 	// 会被每集重复 stat/解析；缓存后每个剧集根目录只做一次。
 	// 只按剧集根目录缓存（几千条），不按文件缓存，避免 29 万条路径常驻。
 	metaMu    sync.Mutex
-	seriesNFO map[string]seriesNFOEntry
+	seriesNFO map[string]nfoMetaEntry
 	seriesArt map[string]seriesArtCache
+	seasonNFO map[string]nfoMetaEntry
+	seasonArt map[string]string
 
 	// 上一轮扫描的失败汇总，供重启/日志轮转后仍能在面板查看。
 	lastReasons    []FailureReason
@@ -391,7 +393,10 @@ type entry struct {
 	// 剧集根目录的本地海报/背景图；单集目录里通常没有剧集图。
 	SeriesPoster   string
 	SeriesBackdrop string
-	MetaSig        string
+	// 季目录的 season.nfo 与本地季海报；决定「第 N 季」的显示名和图片。
+	SeasonMeta   *nfo.Metadata
+	SeasonPoster string
+	MetaSig      string
 }
 
 // applier 既可以是 *store.DB，也可以是 *store.Batch。
@@ -400,20 +405,31 @@ type entry struct {
 // 而且 item_persons 触发器会被重复触发。
 type applyCache struct {
 	series  map[string]bool
-	seasons map[string]bool
+	seasons map[string]int
 	local   map[string]bool
 }
+
+// 季条目在本轮扫描里的写入进度：同一季常有多个版本目录，season.nfo 可能只
+// 放在其中一个目录；缺 NFO 的目录先写了默认「第 N 季」后，带 NFO 的目录
+// 仍要能把它升级成 NFO 里的季名、简介和首播日期。
+const (
+	seasonStateNone = iota
+	seasonStateDefault
+	seasonStateNFO
+)
 
 func newApplyCache() *applyCache {
 	return &applyCache{
 		series:  make(map[string]bool),
-		seasons: make(map[string]bool),
+		seasons: make(map[string]int),
 		local:   make(map[string]bool),
 	}
 }
 
 type applier interface {
 	UpsertItem(*store.Item) error
+	UpsertBoxSet(*store.BoxSet) error
+	AssignItemBoxSet(itemID, boxsetID string) error
 	UpsertMediaSource(*store.MediaSource) error
 	ReplaceMediaStreams(string, []store.MediaStream) error
 	ItemIDByCloudFile(libraryID, driveID, fileID, itemType string) (string, error)
@@ -1359,6 +1375,11 @@ func (s *Scanner) cleanupOrphanItems(lib *store.Library) {
 	} else if n > 0 {
 		s.log.Info("orphan playstates reassigned", "count", n)
 	}
+	if n, err := s.db.DeleteEmptyBoxSets(lib.ID); err != nil {
+		s.log.Warn("delete empty boxsets", "library", lib.Name, "err", err)
+	} else if n > 0 {
+		s.log.Info("empty boxsets removed", "library", lib.Name, "count", n)
+	}
 	// 扫描已经确认根目录可读，允许整库片源为 0 时也清理空壳。
 	if n, err := s.db.PurgeOrphanItemsInLibrary(lib.ID, true); err != nil {
 		s.log.Warn("purge orphan items", "library", lib.Name, "err", err)
@@ -1526,8 +1547,19 @@ func (s *Scanner) parseEntry(f fileRef, libKind string) (entry, error) {
 	if libKind == "tvshows" && !meta.IsEpisode {
 		s.fallbackToSeries(&meta, f.Path, dir, stem, pathMeta, pathTitled)
 	}
+	// 显式标记为「电影」的库只信 NFO 的类型：文件名里的「第 N 话」「SxxEyy」
+	// 常常只是片名的一部分（里番/OVA 分话售卖），不能据此拆成剧集。
+	// 只有 NFO 明确是 <episodedetails> 时才保留剧集归属。
+	if libKind == "movies" && meta.IsEpisode && !(local != nil && local.IsEpisode) {
+		meta.IsEpisode = false
+		meta.Season = 0
+		meta.SeasonExplicit = false
+		meta.Episode = 0
+	}
 	var show *nfo.Metadata
 	var seriesPoster, seriesBackdrop string
+	var seasonMeta *nfo.Metadata
+	var seasonPoster string
 	if meta.IsEpisode {
 		var showErr error
 		show, showErr = s.loadSeriesNFO(dir)
@@ -1536,8 +1568,12 @@ func (s *Scanner) parseEntry(f fileRef, libKind string) (entry, error) {
 			s.noteFailure(classifyNFOErr(showErr), seriesRootDir(dir), showErr)
 		}
 		seriesPoster, seriesBackdrop = s.loadSeriesArt(seriesRootDir(dir), show)
+		// 季目录的 season.nfo 决定「第 N 季」的显示名、简介与首播日期；
+		// 本地季海报优先于客户端/刮削拿到的图。
+		seasonMeta = s.loadSeasonNFO(dir, meta.Season)
+		seasonPoster = s.loadSeasonPoster(dir, meta.Season, seasonMeta)
 	}
-	if local != nil || (meta.IsEpisode && show != nil) {
+	if local != nil || (meta.IsEpisode && (show != nil || seasonMeta != nil)) {
 		s.nfoApplied.Add(1)
 	}
 	if local != nil {
@@ -1570,6 +1606,8 @@ func (s *Scanner) parseEntry(f fileRef, libKind string) (entry, error) {
 		Show:           show,
 		SeriesPoster:   seriesPoster,
 		SeriesBackdrop: seriesBackdrop,
+		SeasonMeta:     seasonMeta,
+		SeasonPoster:   seasonPoster,
 		MetaSig:        f.MetaSig,
 	}, nil
 }
@@ -1768,7 +1806,21 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		}
 
 		seasonID := itemID(seriesID, "season", strconv.Itoa(meta.Season))
-		needSeason := cache == nil || !cache.seasons[seasonID]
+		hasSeasonNFO := e.SeasonMeta != nil
+		needSeason := false
+		switch {
+		case cache != nil:
+			switch cache.seasons[seasonID] {
+			case seasonStateNone:
+				needSeason = true
+			case seasonStateDefault:
+				needSeason = hasSeasonNFO
+			}
+		default:
+			// 单文件 / 实时刷新没有扫描缓存：缺 season.nfo 的版本目录不能
+			// 把别的目录已经写进来的季名、简介重置成默认占位值。
+			needSeason = hasSeasonNFO || !s.seasonHasLocalMeta(seasonID)
+		}
 		if needSeason {
 			seasonName := fmt.Sprintf("第 %d 季", meta.Season)
 			seasonSort := fmt.Sprintf("Season %02d", meta.Season)
@@ -1777,7 +1829,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 				seasonName = "特别篇"
 				seasonSort = "Specials"
 			}
-			if err := w.UpsertItem(&store.Item{
+			season := &store.Item{
 				ID:             seasonID,
 				LibraryID:      lib.ID,
 				ParentID:       seriesID,
@@ -1790,11 +1842,19 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 				ProductionYear: meta.Year,
 				TmdbID:         meta.TmdbID,
 				CreatedAt:      createdAt,
-			}); err != nil {
+			}
+			// 本地 season.nfo / 本地季海报是权威来源：覆盖默认的「第 N 季」。
+			season.ScanDir = filepath.ToSlash(seriesRootDir(filepath.Dir(e.Path)))
+			applySeasonLocalMeta(season, e.SeasonMeta, e.SeasonPoster)
+			if err := w.UpsertItem(season); err != nil {
 				return "", err
 			}
 			if cache != nil {
-				cache.seasons[seasonID] = true
+				if hasSeasonNFO {
+					cache.seasons[seasonID] = seasonStateNFO
+				} else {
+					cache.seasons[seasonID] = seasonStateDefault
+				}
 			}
 		}
 
@@ -1856,6 +1916,14 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 
 	if err := w.UpsertItem(item); err != nil {
 		return "", err
+	}
+
+	// 电影 NFO 的 <set> 同步到合集表：同名的电影归入同一个 BoxSet，
+	// NFO 去掉或改名后同步移除/换成新合集。
+	if !meta.IsEpisode {
+		if err := s.syncMovieBoxSet(w, lib, e, item); err != nil {
+			return "", err
+		}
 	}
 
 	sourceID := itemID(item.ID, "src", e.Info.Cloud, e.Info.DriveID, e.Info.FileID)
@@ -1982,6 +2050,62 @@ func applySeriesLocalMeta(item *store.Item, m *nfo.Metadata, poster, backdrop st
 	item.ScrapedAt = time.Now().Unix()
 }
 
+// applySeasonLocalMeta 把季目录 season.nfo 的元数据与本地季海报写到 Season 条目。
+// 默认的「第 N 季」只是占位名：season.nfo 里 <title> 有名字时以它为准，
+// 简介、首播日期、归并年份也从 NFO 补齐；本地元数据视为权威来源并打上 scraped_at。
+func applySeasonLocalMeta(item *store.Item, m *nfo.Metadata, poster string) {
+	if poster != "" {
+		item.ImagePath = "local:" + filepath.ToSlash(poster)
+	}
+	if m == nil {
+		return
+	}
+	if m.Title != "" {
+		item.Name = m.Title
+	}
+	if m.SortTitle != "" {
+		item.SortName = m.SortTitle
+		item.SortKey = m.SortTitle
+	}
+	if v := m.Overview(); v != "" {
+		item.Overview = v
+	}
+	if v := m.PremiereDate(); v != "" {
+		item.PremiereDate = v
+	}
+	if m.Year > 0 {
+		item.ProductionYear = m.Year
+	} else if y := yearOfDate(m.PremiereDate()); y > 0 {
+		item.ProductionYear = y
+	}
+	if item.TmdbID == "" && m.TmdbID != "" {
+		item.TmdbID = m.TmdbID
+	}
+	item.ScrapedAt = time.Now().Unix()
+}
+
+// seasonHasLocalMeta 判断库里该季是否已有本地 NFO / 刮削元数据。
+// 单个文件刷新时，缺 season.nfo 的版本目录据此跳过，避免覆盖已有的季名。
+func (s *Scanner) seasonHasLocalMeta(seasonID string) bool {
+	if s.db == nil {
+		return false
+	}
+	it, err := s.db.GetItem(seasonID)
+	return err == nil && it.ScrapedAt > 0
+}
+
+// yearOfDate 从 YYYY-MM-DD 里取年份；不是日期时返回 0。
+func yearOfDate(s string) int {
+	if len(s) < 4 {
+		return 0
+	}
+	y, err := strconv.Atoi(s[:4])
+	if err != nil || y < 1900 || y > 2200 {
+		return 0
+	}
+	return y
+}
+
 // identityKey 有 TMDB ID 时以它为准，否则用标题+年份。
 // 这样同一部片的不同版本（1080p/2160p）会归并到一个条目下。
 func identityKey(meta strm.Metadata, fallback string) string {
@@ -2052,6 +2176,39 @@ func (s *Scanner) dirEpisodeSeason(dir string) int {
 	s.dirEpSeason[dir] = season
 	s.dirMu.Unlock()
 	return season
+}
+
+// syncMovieBoxSet 把电影 NFO 的 <set> 同步到合集（Emby 的 BoxSet）。
+// 合集名相同的电影归入同一个合集；NFO 没有 <set> 时从原合集移出。
+// 非电影库里仅在有 <set> 时才处理，避免给普通电影库每个条目多一次写。
+func (s *Scanner) syncMovieBoxSet(w applier, lib *store.Library, e entry, item *store.Item) error {
+	name, overview := "", ""
+	if e.Local != nil {
+		name = strings.TrimSpace(e.Local.Collection)
+		overview = strings.TrimSpace(e.Local.CollectionOverview)
+	}
+	if name == "" {
+		if lib.Kind != "movies" {
+			return nil
+		}
+		return w.AssignItemBoxSet(item.ID, "")
+	}
+	sort := normalizeSort(name)
+	key, py, abbr := pinyinKey(name, sort)
+	bs := &store.BoxSet{
+		ID:         itemID(lib.ID, "boxset", strings.ToLower(name)),
+		LibraryID:  lib.ID,
+		Name:       name,
+		SortName:   sort,
+		SortKey:    key,
+		Pinyin:     py,
+		PinyinAbbr: abbr,
+		Overview:   overview,
+	}
+	if err := w.UpsertBoxSet(bs); err != nil {
+		return err
+	}
+	return w.AssignItemBoxSet(item.ID, bs.ID)
 }
 
 // fallbackToSeries 让显式标记为「剧集」的库在季集信息完全解析失败时仍归入
@@ -2385,6 +2542,9 @@ func (s *Scanner) RefreshItem(itemID string) (int, error) {
 		}
 		count++
 	}
+	if _, err := s.db.DeleteEmptyBoxSets(lib.ID); err != nil {
+		s.log.Warn("delete empty boxsets", "library", lib.Name, "err", err)
+	}
 	return count, nil
 }
 
@@ -2529,6 +2689,9 @@ func (s *Scanner) RefreshFilesWithIDs(paths []string) (int, []string, error) {
 			s.log.Warn("index persons after refresh", "err", err)
 		}
 	}
+	if _, err := s.db.DeleteEmptyBoxSets(""); err != nil {
+		s.log.Warn("delete empty boxsets after refresh", "err", err)
+	}
 	return count, ids, nil
 }
 
@@ -2586,6 +2749,9 @@ func (s *Scanner) removeSourceByPath(p string) int {
 		return 1
 	}
 	s.pruneEmptyParents(it)
+	if _, err := s.db.DeleteEmptyBoxSets(""); err != nil {
+		s.log.Warn("delete empty boxsets", "err", err)
+	}
 	s.log.Info("removed stale source", "path", p, "item", ds.ItemID)
 	return 1
 }

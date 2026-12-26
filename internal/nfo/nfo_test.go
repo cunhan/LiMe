@@ -176,3 +176,93 @@ func TestParseRuntimeColon(t *testing.T) {
 		}
 	}
 }
+
+// season.nfo 的 <title> 是季名（如「NEW GAME!!」），根节点 <season> 既不是单集也不是剧集。
+func TestParseSeasonNFO(t *testing.T) {
+	m, err := Parse([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<season>
+  <seasonnumber>2</seasonnumber>
+  <title>NEW GAME!!</title>
+  <showtitle>NEW GAME!</showtitle>
+  <sorttitle>季 02</sorttitle>
+  <plot><![CDATA[第二季简介]]></plot>
+  <premiered>2017-07-11</premiered>
+  <year>2017</year>
+  <uniqueid type="tmdb">67012</uniqueid>
+</season>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.IsSeason || m.SeasonNumber != 2 {
+		t.Fatalf("season = %v / %d", m.IsSeason, m.SeasonNumber)
+	}
+	if m.IsEpisode {
+		t.Fatal("season.nfo must not be treated as episode")
+	}
+	if m.Title != "NEW GAME!!" || m.SortTitle != "季 02" {
+		t.Fatalf("title/sorttitle = %q / %q", m.Title, m.SortTitle)
+	}
+	if m.Overview() != "第二季简介" || m.PremiereDate() != "2017-07-11" || m.Year != 2017 {
+		t.Fatalf("plot/date/year = %q / %q / %d", m.Overview(), m.PremiereDate(), m.Year)
+	}
+	if m.TmdbID != "67012" {
+		t.Fatalf("tmdb = %q", m.TmdbID)
+	}
+}
+
+// 没写 seasonnumber（或写了占位负数）时视为未知季号，由扫描器按目录归属。
+func TestParseSeasonNFOMissingNumber(t *testing.T) {
+	for _, body := range []string{
+		`<season><title>特别篇</title></season>`,
+		`<season><seasonnumber>-1</seasonnumber><title>特别篇</title></season>`,
+	} {
+		m, err := Parse([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !m.IsSeason || m.SeasonNumber != -1 {
+			t.Fatalf("season = %v / %d for %s", m.IsSeason, m.SeasonNumber, body)
+		}
+	}
+}
+
+func TestLoadSeason(t *testing.T) {
+	dir := t.TempDir()
+	if m, err := LoadSeason(dir); err != nil || m != nil {
+		t.Fatalf("missing season.nfo = %+v, %v", m, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "season.nfo"),
+		[]byte(`<season><seasonnumber>1</seasonnumber><title>第一季</title></season>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, err := LoadSeason(dir)
+	if err != nil || m == nil {
+		t.Fatalf("LoadSeason = %+v, %v", m, err)
+	}
+	if !m.IsSeason || m.SeasonNumber != 1 || m.Title != "第一季" {
+		t.Fatalf("season = %+v", m)
+	}
+}
+
+// 电影 NFO 的 <set> 转成合集名；兼容 <set><name> 与纯文本写法。
+func TestParseMovieCollectionSet(t *testing.T) {
+	cases := []struct {
+		body, wantName, wantOverview string
+	}{
+		{`<movie><title>A</title><set><name>社畜シンデレラ</name></set></movie>`, "社畜シンデレラ", ""},
+		{`<movie><set><name> 1LDK </name><overview>系列简介</overview></set></movie>`, "1LDK", "系列简介"},
+		{`<movie><set>纯文本合集</set></movie>`, "纯文本合集", ""},
+		{`<movie><set></set></movie>`, "", ""},
+		{`<movie><title>无合集</title></movie>`, "", ""},
+	}
+	for _, c := range cases {
+		m, err := Parse([]byte(c.body))
+		if err != nil {
+			t.Fatalf("parse %q: %v", c.body, err)
+		}
+		if m.Collection != c.wantName || m.CollectionOverview != c.wantOverview {
+			t.Errorf("Parse(%q) collection = %q / %q, want %q / %q",
+				c.body, m.Collection, m.CollectionOverview, c.wantName, c.wantOverview)
+		}
+	}
+}

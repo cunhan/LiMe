@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"lime/internal/store"
+	"lime/internal/strm"
 )
 
 func TestDisplayName(t *testing.T) {
@@ -127,6 +128,27 @@ func TestSubtitleDisplayTitleLanguageAndFormat(t *testing.T) {
 	for _, c := range cases {
 		if got := streamDisplayTitle(&c.st); got != c.want {
 			t.Errorf("streamDisplayTitle(%+v) = %q, want %q", c.st, got, c.want)
+		}
+	}
+}
+
+func TestExternalSubtitleDisplayTitle(t *testing.T) {
+	cases := []struct {
+		sub  strm.Subtitle
+		want string
+	}{
+		{strm.Subtitle{Language: "chi", Title: "简体中文", Format: "srt"}, "Simplified Chinese (SRT)"},
+		{strm.Subtitle{Language: "chi", Title: "繁体中文", Format: "ass"}, "Traditional Chinese (ASS)"},
+		{strm.Subtitle{Language: "chi", Title: "中文字幕", Format: "ass"}, "Chinese (ASS)"},
+		{strm.Subtitle{Language: "jpn", Title: "日语", Format: "ass"}, "Japanese (ASS)"},
+		{strm.Subtitle{Language: "eng", Title: "英语", Format: "vtt"}, "English (VTT)"},
+		{strm.Subtitle{Language: "por", Title: "葡萄牙语（巴西）", Format: "vtt"}, "Portuguese (VTT)"},
+		{strm.Subtitle{Language: "", Title: "SDH", Format: "srt"}, "SDH (SRT)"},
+		{strm.Subtitle{Language: "", Title: "字幕", Format: "ass"}, "字幕 (ASS)"},
+	}
+	for _, c := range cases {
+		if got := externalSubtitleDisplayTitle(c.sub); got != c.want {
+			t.Errorf("externalSubtitleDisplayTitle(%+v) = %q, want %q", c.sub, got, c.want)
 		}
 	}
 }

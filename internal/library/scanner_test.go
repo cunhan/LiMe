@@ -1178,6 +1178,76 @@ func TestScanTVShowsLibraryWithoutAnyNFO(t *testing.T) {
 	}
 }
 
+// 电影库里的「第 N 话」「SxxEyy」只是片名的一部分，不能据此拆成剧集；
+// 同目录 <movie> NFO 是权威元数据，标题/简介/年份/海报都应生效。
+func TestScanMoviesLibraryIgnoresEpisodeMarkers(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "2025", "[King Bee] 1LDK＋J系 いきなり同居？第5話 [KNB-M013]")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stem := "[King Bee] 1LDK＋J系 いきなり同居？密着!？初エッチ!!？第5話 [KNB-M013] - DVDrip-1080p"
+	writeStrm(t, filepath.Join(dir, stem+".strm"),
+		"http://host/strm/1/drive?drive_id=1&file_id=1&size=100&file_name=a.mkv")
+	if err := os.WriteFile(filepath.Join(dir, stem+".nfo"), []byte(
+		`<movie><title>1LDK 第5话 NFO 标题</title><plot>本地简介</plot><year>2025</year><premiered>2025-06-20</premiered><rating>6.5</rating></movie>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "poster.png"), []byte("img"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 同库另一部没有 NFO、文件名带 第6话 的片同样应按电影入库。
+	dir2 := filepath.Join(root, "2025", "[nur edel] 社畜シンデレラ [ACNDP-1061]")
+	if err := os.MkdirAll(dir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeStrm(t, filepath.Join(dir2, "社畜シンデレラ 第6話.strm"),
+		"http://host/strm/1/drive?drive_id=1&file_id=2&size=100&file_name=b.mkv")
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "movies"); err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	libs, _ := db.ListLibraries()
+	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	movies := map[string]*store.Item{}
+	for _, it := range items {
+		if it.Type == store.TypeEpisode || it.Type == store.TypeSeries {
+			t.Fatalf("movies library should not produce %s: %+v", it.Type, it)
+		}
+		if it.Type == store.TypeMovie {
+			movies[it.Name] = it
+		}
+	}
+	if len(movies) != 2 {
+		t.Fatalf("movies = %d (%v), want 2", len(movies), movies)
+	}
+	m := movies["1LDK 第5话 NFO 标题"]
+	if m == nil {
+		t.Fatalf("NFO title not applied, got %v", movies)
+	}
+	if m.ProductionYear != 2025 || m.Overview != "本地简介" || m.PremiereDate == "" || m.CommunityRating != 6.5 {
+		t.Fatalf("NFO metadata not applied: %+v", m)
+	}
+	if !strings.HasPrefix(m.ImagePath, "local:") {
+		t.Fatalf("local poster not applied: %q", m.ImagePath)
+	}
+}
+
 func TestVersionNameAndRankUltrawide(t *testing.T) {
 	cases := []struct {
 		width, height int
@@ -1199,5 +1269,387 @@ func TestVersionNameAndRankUltrawide(t *testing.T) {
 		if rank := versionRank(meta); rank != tc.wantRank {
 			t.Errorf("%dx%d versionRank = %d, want %d", tc.width, tc.height, rank, tc.wantRank)
 		}
+	}
+}
+
+// 季目录里的 season.nfo 决定季的显示名、排序名、简介与首播日期；
+// 季海报取剧集根目录的 seasonNN-poster.jpg。没有 season.nfo 时才用「第 N 季」。
+func TestScanSeasonNFOAndPoster(t *testing.T) {
+	root := t.TempDir()
+	showDir := filepath.Join(root, "本地动画 (2017) {tmdbid-67012}")
+	if err := os.MkdirAll(showDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(showDir, "tvshow.nfo"), []byte(
+		`<tvshow><title>本地动画</title><year>2017</year><tmdbid>67012</tmdbid></tvshow>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"poster.jpg", "season01-poster.jpg", "season02-poster.jpg"} {
+		if err := os.WriteFile(filepath.Join(showDir, name), []byte("img"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	season1 := filepath.Join(showDir, "S1 - Group")
+	season2 := filepath.Join(showDir, "S2 - Group")
+	writeStrm(t, filepath.Join(season1, "Show.S01E01.strm"),
+		"http://host/strm/1/drive?drive_id=1&file_id=1&size=100&file_name=a.mkv")
+	writeStrm(t, filepath.Join(season2, "Show.S02E01.strm"),
+		"http://host/strm/1/drive?drive_id=1&file_id=2&size=100&file_name=b.mkv")
+	if err := os.WriteFile(filepath.Join(season1, "Show.S01E01.nfo"), []byte(
+		`<episodedetails><title>第一集</title><season>1</season><episode>1</episode></episodedetails>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(season2, "Show.S02E01.nfo"), []byte(
+		`<episodedetails><title>第二季第一集</title><season>2</season><episode>1</episode></episodedetails>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	season1NFO := `<season>
+  <seasonnumber>1</seasonnumber>
+  <title>初识篇</title>
+  <sorttitle>季 01</sorttitle>
+  <plot>第一季简介</plot>
+  <premiered>2017-07-11</premiered>
+  <year/>
+</season>`
+	season2NFO := `<season>
+  <seasonnumber>2</seasonnumber>
+  <title>完结篇</title>
+  <sorttitle>季 02</sorttitle>
+  <year>2018</year>
+</season>`
+	if err := os.WriteFile(filepath.Join(season1, "season.nfo"), []byte(season1NFO), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(season2, "season.nfo"), []byte(season2NFO), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+
+	libs, _ := db.ListLibraries()
+	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seasons := map[int]*store.Item{}
+	for _, it := range items {
+		if it.Type == store.TypeSeason {
+			seasons[it.IndexNumber] = it
+		}
+	}
+	if len(seasons) != 2 {
+		t.Fatalf("seasons = %d, want 2", len(seasons))
+	}
+	s1, s2 := seasons[1], seasons[2]
+	if s1.Name != "初识篇" || s1.SortName != "季 01" || s1.SortKey != "季 01" {
+		t.Fatalf("season 1 name/sort = %q / %q / %q", s1.Name, s1.SortName, s1.SortKey)
+	}
+	if s1.Overview != "第一季简介" || s1.PremiereDate != "2017-07-11" || s1.ProductionYear != 2017 {
+		t.Fatalf("season 1 meta = %q / %q / %d", s1.Overview, s1.PremiereDate, s1.ProductionYear)
+	}
+	if !strings.HasSuffix(filepath.ToSlash(s1.ImagePath), "/season01-poster.jpg") {
+		t.Fatalf("season 1 image = %q", s1.ImagePath)
+	}
+	if s2.Name != "完结篇" || s2.ProductionYear != 2018 {
+		t.Fatalf("season 2 name/year = %q / %d", s2.Name, s2.ProductionYear)
+	}
+	if !strings.HasSuffix(filepath.ToSlash(s2.ImagePath), "/season02-poster.jpg") {
+		t.Fatalf("season 2 image = %q", s2.ImagePath)
+	}
+}
+
+// season.nfo 的 <seasonnumber> 与单集季号对不上（混放目录）时不能套用，
+// 季名退回「第 N 季」。
+func TestScanSeasonNFOMismatchIgnored(t *testing.T) {
+	root := t.TempDir()
+	showDir := filepath.Join(root, "某剧")
+	seasonDir := filepath.Join(showDir, "Season 2")
+	writeStrm(t, filepath.Join(seasonDir, "某剧.S02E01.strm"),
+		"http://host/strm/1/drive?drive_id=1&file_id=1&size=100&file_name=a.mkv")
+	if err := os.WriteFile(filepath.Join(seasonDir, "某剧.S02E01.nfo"), []byte(
+		`<episodedetails><title>第一集</title><season>2</season><episode>1</episode></episodedetails>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 放在第 2 季目录，却写着 seasonnumber=1：不能把「第 1 季」的名字套到第 2 季。
+	if err := os.WriteFile(filepath.Join(seasonDir, "season.nfo"), []byte(
+		`<season><seasonnumber>1</seasonnumber><title>第一季的名字</title></season>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+
+	libs, _ := db.ListLibraries()
+	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var season *store.Item
+	for _, it := range items {
+		if it.Type == store.TypeSeason {
+			season = it
+		}
+	}
+	if season == nil || season.Name != "第 2 季" {
+		t.Fatalf("season = %+v, want default 第 2 季", season)
+	}
+}
+
+// 同一季常有多个版本目录，season.nfo 可能只放在其中一个目录。
+// 无论哪个目录先被扫描，季名都要以带 season.nfo 的目录为准；
+// 之后单独刷新缺 NFO 的版本目录，也不能把季名重置成「第 N 季」。
+func TestScanSeasonNFOAcrossVersionDirs(t *testing.T) {
+	root := t.TempDir()
+	shows := []struct {
+		dir      string
+		title    string
+		nfoVer   string // season.nfo 所在版本目录
+		wantName string
+	}{
+		{filepath.Join(root, "剧A (2024) {tmdbid-101}"), "剧A", "Z-Version", "甲季名"},
+		{filepath.Join(root, "剧B (2024) {tmdbid-102}"), "剧B", "A-Version", "乙季名"},
+	}
+	fileID := 1
+	var plainStrm string
+	for _, sh := range shows {
+		if err := os.MkdirAll(sh.dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tvshow := fmt.Sprintf(`<tvshow><title>%s</title><year>2024</year></tvshow>`, sh.title)
+		if err := os.WriteFile(filepath.Join(sh.dir, "tvshow.nfo"), []byte(tvshow), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, ver := range []string{"A-Version", "Z-Version"} {
+			dir := filepath.Join(sh.dir, ver)
+			stem := "Show.S01E01." + ver
+			p := filepath.Join(dir, stem+".strm")
+			writeStrm(t, p, fmt.Sprintf(
+				"http://host/strm/1/drive?drive_id=1&file_id=%d&size=100&file_name=a.mkv", fileID))
+			fileID++
+			epNFO := `<episodedetails><title>第一集</title><season>1</season><episode>1</episode></episodedetails>`
+			if err := os.WriteFile(filepath.Join(dir, stem+".nfo"), []byte(epNFO), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if ver != sh.nfoVer && plainStrm == "" {
+				plainStrm = p
+			}
+		}
+		seasonNFO := fmt.Sprintf(
+			`<season><seasonnumber>1</seasonnumber><title>%s</title><sorttitle>季 01</sorttitle></season>`,
+			sh.wantName)
+		if err := os.WriteFile(filepath.Join(sh.dir, sh.nfoVer, "season.nfo"), []byte(seasonNFO), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("test", root, "tvshows"); err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+
+	libs, _ := db.ListLibraries()
+	seasonNames := func() map[string]string {
+		t.Helper()
+		items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, it := range items {
+			if it.Type != store.TypeSeason {
+				continue
+			}
+			series, err := db.GetItem(it.SeriesID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[series.Name] = it.Name
+		}
+		return out
+	}
+	got := seasonNames()
+	if len(got) != 2 || got["剧A"] != "甲季名" || got["剧B"] != "乙季名" {
+		t.Fatalf("season names = %v, want 甲季名 / 乙季名", got)
+	}
+
+	// 模拟实时监控里单个文件重解析（无扫描缓存），且该文件在缺 NFO 的版本目录。
+	rel, err := filepath.Rel(root, plainStrm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.resetMetaCaches()
+	e, err := sc.parseEntry(fileRef{Path: plainStrm, RelPath: filepath.ToSlash(rel)}, "tvshows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.SeasonMeta != nil {
+		t.Fatalf("plain version dir should not load season nfo: %+v", e.SeasonMeta)
+	}
+	lib, err := db.GetLibrary(libs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.apply(db, lib, e, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := seasonNames(); got["剧A"] != "甲季名" {
+		t.Fatalf("single-file refresh reset season name: %v", got)
+	}
+}
+
+// 电影库 NFO 的 <set> 入库为合集（BoxSet）：同名电影归入同一个合集，
+// NFO 改名/去掉 <set> 后成员关系同步更新，空合集自动清理。
+func TestScanMoviesLibraryBoxSetsFromNFO(t *testing.T) {
+	root := t.TempDir()
+	fileSeq := 0
+	writeMovie := func(dirName, title, set string) string {
+		dir := filepath.Join(root, dirName)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fileSeq++
+		stem := title + " - 1080p"
+		writeStrm(t, filepath.Join(dir, stem+".strm"),
+			fmt.Sprintf("http://host/strm/1/drive?drive_id=1&file_id=%d&size=100&file_name=x.mkv", fileSeq))
+		nfoBody := `<movie><title>` + title + `</title>`
+		if set != "" {
+			nfoBody += `<set><name>` + set + `</name><overview>合集简介</overview></set>`
+		}
+		nfoBody += `</movie>`
+		if err := os.WriteFile(filepath.Join(dir, stem+".nfo"), []byte(nfoBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(dir, stem+".nfo")
+	}
+	nfoA := writeMovie("2025/片A", "片A", "合集甲")
+	writeMovie("2025/片B", "片B", "合集甲")
+	nfoC := writeMovie("2025/片C", "片C", "合集乙")
+	writeMovie("2025/片D", "片D", "")
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.UpsertLibrary("movies", root, "movies"); err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+
+	setsByName := func() map[string]*store.BoxSet {
+		t.Helper()
+		list, total, err := db.ListBoxSets(store.BoxSetQuery{Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != len(list) {
+			t.Fatalf("list total = %d, len = %d", total, len(list))
+		}
+		out := map[string]*store.BoxSet{}
+		for _, bs := range list {
+			out[bs.Name] = bs
+		}
+		return out
+	}
+	sets := setsByName()
+	if len(sets) != 2 || sets["合集甲"] == nil || sets["合集乙"] == nil {
+		t.Fatalf("sets = %+v", sets)
+	}
+	if sets["合集甲"].ItemCount != 2 || sets["合集乙"].ItemCount != 1 {
+		t.Fatalf("counts = %d / %d", sets["合集甲"].ItemCount, sets["合集乙"].ItemCount)
+	}
+	if sets["合集甲"].Overview != "合集简介" {
+		t.Fatalf("overview = %q", sets["合集甲"].Overview)
+	}
+	members, _, err := db.BoxSetItems(sets["合集甲"].ID, 0, 0, "", false)
+	if err != nil || len(members) != 2 {
+		t.Fatalf("members = %d, err=%v", len(members), err)
+	}
+
+	// 找到每部电影条目 ID，供 RefreshItem 使用。
+	libs, _ := db.ListLibraries()
+	items, _, err := db.QueryItems(store.ItemQuery{LibraryID: libs[0].ID, Recursive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	movieID := map[string]string{}
+	for _, it := range items {
+		if it.Type == store.TypeMovie {
+			movieID[it.Name] = it.ID
+		}
+	}
+	if len(movieID) != 4 {
+		t.Fatalf("movies = %v", movieID)
+	}
+
+	// 片C 去掉 <set>：合集乙变空被删除。
+	if err := os.WriteFile(nfoC, []byte(`<movie><title>片C</title></movie>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.RefreshItem(movieID["片C"]); err != nil {
+		t.Fatal(err)
+	}
+	sets = setsByName()
+	if len(sets) != 1 || sets["合集甲"] == nil {
+		t.Fatalf("after removing C set: %+v", sets)
+	}
+
+	// 片A 改到合集丙：合集甲只剩片B，合集丙 1 部。
+	if err := os.WriteFile(nfoA, []byte(
+		`<movie><title>片A</title><set><name>合集丙</name></set></movie>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.RefreshItem(movieID["片A"]); err != nil {
+		t.Fatal(err)
+	}
+	sets = setsByName()
+	if len(sets) != 2 || sets["合集甲"] == nil || sets["合集丙"] == nil ||
+		sets["合集甲"].ItemCount != 1 || sets["合集丙"].ItemCount != 1 {
+		t.Fatalf("after moving A set: %+v", sets)
 	}
 }

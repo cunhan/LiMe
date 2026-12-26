@@ -983,7 +983,10 @@ type ItemQuery struct {
 	LibraryID  string
 	LibraryIDs []string
 	// IDs 对应客户端的 ?Ids=a,b,c，按 ID 批取时不能退化成整库。
-	IDs            []string
+	IDs []string
+	// ListItemIDs 对应客户端的 ?ListItemIds=：查 BoxSet 时只返回包含这些条目
+	// （任一）的合集。Emby 客户端电影详情页找所属合集就走这个参数。
+	ListItemIDs    []string
 	NameStartsWith string
 	ParentID       string
 	Recursive      bool

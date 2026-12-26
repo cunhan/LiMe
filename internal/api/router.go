@@ -266,10 +266,14 @@ func (h *Handler) routes(appFS fs.FS) http.Handler {
 	mux.HandleFunc("GET /Items/{itemId}/ThemeSongs", h.emptyQuery)
 	mux.HandleFunc("GET /Items/{itemId}/ThemeVideos", h.emptyQuery)
 	mux.HandleFunc("GET /Items/{itemId}/CriticReviews", h.emptyQuery)
-	// Jellyfin 12.0 新增「Included In」：条目属于哪些合集。
-	// LiMe 没有合集，但必须回 QueryResult JSON；不注册会落到 Go 默认的
-	// text/plain 404，jellyfin-sdk-kotlin 解析失败后只报 Deserialization failed。
-	mux.HandleFunc("GET /Items/{itemId}/Collections", h.emptyQuery)
+	// Jellyfin 12.0 新增「Included In」：条目属于哪些合集（NFO <set> 的 BoxSet）。
+	mux.HandleFunc("GET /Items/{itemId}/Collections", h.itemCollections)
+	mux.HandleFunc("GET /Users/{userId}/Items/{itemId}/Collections", h.itemCollections)
+	// 合集（Emby/Jellyfin 的 BoxSet）列表、详情与成员。
+	mux.HandleFunc("GET /BoxSets", h.boxSets)
+	mux.HandleFunc("GET /Users/{userId}/BoxSets", h.boxSets)
+	mux.HandleFunc("GET /BoxSets/{boxSetId}", h.boxSet)
+	mux.HandleFunc("GET /BoxSets/{boxSetId}/Items", h.boxSetItems)
 	mux.HandleFunc("GET /Movies/{itemId}/Similar", h.similarItems)
 	mux.HandleFunc("GET /Shows/{itemId}/Similar", h.similarItems)
 	mux.HandleFunc("GET /Trailers/{itemId}/Similar", h.similarItems)

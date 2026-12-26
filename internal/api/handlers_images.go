@@ -24,6 +24,34 @@ import (
 func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 	it, err := h.db.GetItemImageInfo(r.PathValue("itemId"))
 	if err != nil {
+		// 合集（BoxSet）单独存在 boxsets 表，图片沿用第一个有图的成员。
+		if bs, berr := h.db.GetBoxSet(r.PathValue("itemId")); berr == nil {
+			if tok := parseAuth(r).Token; tok != "" {
+				u, uerr := h.db.UserByToken(tok)
+				if uerr != nil || !h.canAccessLibrary(u, bs.LibraryID) {
+					writeError(w, http.StatusNotFound, "item not found")
+					return
+				}
+			}
+			var rel string
+			switch strings.ToLower(r.PathValue("imageType")) {
+			case "primary":
+				rel = bs.ImagePath
+			case "backdrop":
+				rel = bs.BackdropPath
+			}
+			if rel == "" {
+				writeError(w, http.StatusNotFound, "image not found")
+				return
+			}
+			full, ok := h.resolveItemImagePath(rel)
+			if !ok {
+				writeError(w, http.StatusNotFound, "image not found")
+				return
+			}
+			h.serveItemImageFile(w, r, full)
+			return
+		}
 		// 库本身也有 ID，客户端会请求 /Items/{libraryId}/Images/Primary。
 		if lib, lerr := h.db.GetLibrary(r.PathValue("itemId")); lerr == nil {
 			h.serveLibraryImage(w, r, lib)

@@ -1,12 +1,14 @@
 package library
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"lime/internal/nfo"
 	"lime/internal/store"
 )
 
@@ -131,6 +133,51 @@ func allDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// seasonPosterStems 返回本地季海报的命名前缀：第 0 季是特别篇。
+func seasonPosterStems(season int) []string {
+	if season == 0 {
+		return []string{"season-specials", "season00", "season0"}
+	}
+	return []string{
+		"season" + fmt.Sprintf("%02d", season),
+		"season" + strconv.Itoa(season),
+	}
+}
+
+// seasonPosterFile 查找本地季海报：
+// 季目录里认 season.nfo 声明的 poster/thumb、seasonNN-poster、poster/folder 等；
+// 再退到剧集根目录的 seasonNN-poster / season-specials-poster（Jellyfin、
+// tinyMediaManager 的常见命名，如 season01-poster.jpg）。
+func seasonPosterFile(dir string, season int, m *nfo.Metadata) string {
+	stems := seasonPosterStems(season)
+	for _, st := range stems {
+		if p := m.PosterFile(dir, st); p != "" {
+			return p
+		}
+	}
+	root := seriesRootDir(dir)
+	if root == dir {
+		return ""
+	}
+	for _, st := range stems {
+		if p := firstExistingFile(root,
+			st+"-poster.jpg", st+"-poster.png", st+".jpg", st+".png"); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func firstExistingFile(dir string, names ...string) string {
+	for _, name := range names {
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+			return p
+		}
+	}
+	return ""
 }
 
 // localMetaSigForFile 把单集目录和剧集根目录的签名拼在一起。

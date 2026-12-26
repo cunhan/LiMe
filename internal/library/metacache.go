@@ -2,13 +2,14 @@ package library
 
 import (
 	"fmt"
+	"strconv"
 
 	"lime/internal/nfo"
 )
 
-// 本地剧集元数据缓存。一次扫描里同一季的每一集都会查同一个 tvshow.nfo
-// 和同一组剧集海报；逐集 os.Stat + ReadFile + XML 解析在本地元数据库上
-// 会把扫描时间成倍放大。缓存只按「剧集根目录」存（几千条），每轮扫描 /
+// 本地剧集元数据缓存。一次扫描里同一季的每一集都会查同一个 tvshow.nfo、
+// season.nfo 和同一组剧集海报；逐集 os.Stat + ReadFile + XML 解析在本地元数据库上
+// 会把扫描时间成倍放大。缓存只按「剧集根目录 / 季目录」存（几千条），每轮扫描 /
 // 每次精准刷新开始时重置，保证能读到新写入的 NFO。
 //
 // 并发：12 个解析 worker 同时读。读命中直接返回；未命中时多个 worker
@@ -16,23 +17,31 @@ import (
 
 func (s *Scanner) resetMetaCaches() {
 	s.metaMu.Lock()
-	s.seriesNFO = make(map[string]seriesNFOEntry)
+	s.seriesNFO = make(map[string]nfoMetaEntry)
 	s.seriesArt = make(map[string]seriesArtCache)
+	s.seasonNFO = make(map[string]nfoMetaEntry)
+	s.seasonArt = make(map[string]string)
 	s.metaMu.Unlock()
 }
 
 func (s *Scanner) ensureMetaCachesLocked() {
 	if s.seriesNFO == nil {
-		s.seriesNFO = make(map[string]seriesNFOEntry)
+		s.seriesNFO = make(map[string]nfoMetaEntry)
 	}
 	if s.seriesArt == nil {
 		s.seriesArt = make(map[string]seriesArtCache)
 	}
+	if s.seasonNFO == nil {
+		s.seasonNFO = make(map[string]nfoMetaEntry)
+	}
+	if s.seasonArt == nil {
+		s.seasonArt = make(map[string]string)
+	}
 }
 
-// seriesNFOEntry 缓存 tvshow.nfo 的解析结果和错误。
-// 同一剧集根目录只解析一次，失败也只报一次，避免几百集刷屏。
-type seriesNFOEntry struct {
+// nfoMetaEntry 缓存一份 NFO 的解析结果和错误。
+// 同一目录只解析一次，失败也只报一次，避免几百集刷屏。
+type nfoMetaEntry struct {
 	meta *nfo.Metadata
 	err  error
 }
@@ -55,9 +64,67 @@ func (s *Scanner) loadSeriesNFO(dir string) (*nfo.Metadata, error) {
 
 	s.metaMu.Lock()
 	s.ensureMetaCachesLocked()
-	s.seriesNFO[root] = seriesNFOEntry{meta: v, err: err}
+	s.seriesNFO[root] = nfoMetaEntry{meta: v, err: err}
 	s.metaMu.Unlock()
 	return v, err
+}
+
+// loadSeasonNFO 读取季目录的 season.nfo（季名、季简介、首播日期），按目录缓存。
+// 同一季目录下的所有单集共享一份结果；NFO 写明的 <seasonnumber> 与当前单集
+// 季号不一致时忽略，避免混放目录里把别的季的季名套上来。
+func (s *Scanner) loadSeasonNFO(dir string, season int) *nfo.Metadata {
+	s.metaMu.Lock()
+	s.ensureMetaCachesLocked()
+	if v, ok := s.seasonNFO[dir]; ok {
+		s.metaMu.Unlock()
+		return seasonNFOFor(v.meta, season)
+	}
+	s.metaMu.Unlock()
+
+	m, err := nfo.LoadSeason(dir)
+	if err != nil {
+		// NFO 坏了不影响条目入库：按季目录去重记录归因，季名退回默认值。
+		s.noteFailure(classifyNFOErr(err), dir, err)
+		m = nil
+	}
+
+	s.metaMu.Lock()
+	s.ensureMetaCachesLocked()
+	s.seasonNFO[dir] = nfoMetaEntry{meta: m, err: err}
+	s.metaMu.Unlock()
+	return seasonNFOFor(m, season)
+}
+
+// seasonNFOFor 过滤不属于指定季的 season.nfo：
+// 根节点不是 <season>，或 <seasonnumber> 明确写了别的季号。
+func seasonNFOFor(m *nfo.Metadata, season int) *nfo.Metadata {
+	if m == nil || !m.IsSeason {
+		return nil
+	}
+	if m.SeasonNumber >= 0 && m.SeasonNumber != season {
+		return nil
+	}
+	return m
+}
+
+// loadSeasonPoster 查找本地季海报，按「季目录 + 季号」缓存。
+func (s *Scanner) loadSeasonPoster(dir string, season int, m *nfo.Metadata) string {
+	key := dir + "#" + strconv.Itoa(season)
+	s.metaMu.Lock()
+	s.ensureMetaCachesLocked()
+	if v, ok := s.seasonArt[key]; ok {
+		s.metaMu.Unlock()
+		return v
+	}
+	s.metaMu.Unlock()
+
+	poster := seasonPosterFile(dir, season, m)
+
+	s.metaMu.Lock()
+	s.ensureMetaCachesLocked()
+	s.seasonArt[key] = poster
+	s.metaMu.Unlock()
+	return poster
 }
 
 // loadSeriesArt 返回剧集根目录的海报/背景图，按根目录缓存。

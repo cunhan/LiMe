@@ -64,11 +64,21 @@ type Metadata struct {
 	Thumb         string // <thumb>
 	Fanart        string // <fanart>
 
+	// 电影 NFO 的 <set><name> 合集名（Emby/Jellyfin 的 BoxSet）。
+	// <set> 直接写文本或没有 <name> 时也认；季/剧集 NFO 里不参与识别。
+	Collection         string
+	CollectionOverview string
+
 	// 仅根节点为 <episodedetails> 且含有效季集号时为真。
 	// <tvshow> 里的 <season>-1</season> 是占位值，不能当作季集信息。
 	IsEpisode bool
 	Season    int
 	Episode   int
+
+	// 仅根节点为 <season> / <seasonmetadata> 时为真（season.nfo）。
+	// SeasonNumber 为 -1 表示 NFO 没写 <seasonnumber>。
+	IsSeason     bool
+	SeasonNumber int
 }
 
 type rawActor struct {
@@ -85,6 +95,17 @@ type rawUniqueID struct {
 type rawRating struct {
 	Name  string  `xml:"name,attr"`
 	Value float64 `xml:"value"`
+}
+
+// rawSet 兼容 Kodi/Emby 常见写法：
+//
+//	<set><name>合集名</name></set>
+//	<set><name>合集名</name><overview>简介</overview></set>
+//	<set>合集名</set>
+type rawSet struct {
+	Name     string `xml:"name"`
+	Overview string `xml:"overview"`
+	Text     string `xml:",chardata"`
 }
 
 // rawNFO 不限定根节点名：movie / episodedetails / tvshow 都能解。
@@ -120,6 +141,8 @@ type rawNFO struct {
 	Ratings       []rawRating   `xml:"ratings>rating"`
 	Season        int           `xml:"season"`
 	Episode       int           `xml:"episode"`
+	SeasonNumber  *int          `xml:"seasonnumber"`
+	Set           *rawSet       `xml:"set"`
 }
 
 // ParseFile 读取并解析一个 .nfo 文件。
@@ -252,12 +275,32 @@ func Parse(data []byte) (*Metadata, error) {
 		m.TmdbID = strings.TrimSpace(raw.TmdbIDTag)
 	}
 
+	if raw.Set != nil {
+		name := strings.TrimSpace(raw.Set.Name)
+		if name == "" {
+			name = strings.TrimSpace(raw.Set.Text)
+		}
+		m.Collection = name
+		m.CollectionOverview = strings.TrimSpace(raw.Set.Overview)
+	}
+
 	// 单集 NFO 的季集号是本地权威元数据，供扫描器优先于文件名/目录名使用。
 	// tvshow.nfo 常见的 <season>-1</season><episode>-1</episode> 占位值会被排除。
 	if strings.EqualFold(raw.XMLName.Local, "episodedetails") && raw.Episode > 0 && raw.Season >= 0 {
 		m.IsEpisode = true
 		m.Season = raw.Season
 		m.Episode = raw.Episode
+	}
+
+	// 季 NFO（season.nfo）的根节点是 <season>，title 是季名，
+	// seasonnumber 用于核对这份 NFO 是否属于当前季。负数是占位值。
+	switch strings.ToLower(raw.XMLName.Local) {
+	case "season", "seasonmetadata":
+		m.IsSeason = true
+		m.SeasonNumber = -1
+		if raw.SeasonNumber != nil && *raw.SeasonNumber >= 0 {
+			m.SeasonNumber = *raw.SeasonNumber
+		}
 	}
 
 	return m, nil
@@ -309,6 +352,18 @@ func LoadSeries(dir string) (*Metadata, error) {
 		return loadFile(p)
 	}
 	return nil, nil
+}
+
+// LoadSeason 读取季目录下的 season.nfo（季名、季简介、首播日期）。
+// 不回退上一级：上一级剧集根目录的 season.nfo 属于哪个季无从判断。
+// 返回语义同 Load。
+func LoadSeason(dir string) (*Metadata, error) {
+	p := filepath.Join(dir, "season.nfo")
+	st, err := os.Stat(p)
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		return nil, nil
+	}
+	return loadFile(p)
 }
 
 // MissingImages 返回 NFO 里声明、但目录中实际不存在的图片文件名。

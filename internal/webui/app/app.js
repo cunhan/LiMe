@@ -2276,7 +2276,7 @@
     const select = $('#playerSub');
     const subs = streams.filter((s) => s.Type === 'Subtitle' && s.DeliveryUrl);
     select.innerHTML = '<option value="">关闭</option>' + subs.map((s, i) => {
-      const label = s.Title || s.DisplayTitle || s.Language || ('字幕 ' + (i + 1));
+      const label = s.DisplayTitle || s.Title || s.Language || ('字幕 ' + (i + 1));
       return `<option value="${i}">${esc(label)}</option>`;
     }).join('');
     select.disabled = !subs.length;
@@ -2293,7 +2293,7 @@
         subObjectURL = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
         const track = document.createElement('track');
         track.kind = 'subtitles';
-        track.label = s.Title || '字幕';
+        track.label = s.DisplayTitle || s.Title || '字幕';
         track.srclang = s.Language || 'zh';
         track.src = subObjectURL;
         track.default = true;

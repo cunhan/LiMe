@@ -1090,6 +1090,55 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 合集（BoxSet）不在 items 表里，单独处理两类请求：
+	// 1) ParentId 指向合集：返回合集成员（Emby/Jellyfin 列合集内容都走这里）；
+	// 2) IncludeItemTypes=BoxSet：返回合集卡片（/Items 与 /Users/{id}/Items 通用）。
+	//    带 ListItemIds 时只返回包含这些条目的合集（电影详情页的「所属合集」）。
+	if q.ParentID != "" {
+		if bs, berr := h.db.GetBoxSet(q.ParentID); berr == nil {
+			if !h.canAccessLibrary(user, bs.LibraryID) {
+				writeJSON(w, http.StatusOK, dto.QueryResult{
+					Items:            []*dto.BaseItemDto{},
+					TotalRecordCount: 0,
+					StartIndex:       q.StartIndex,
+				})
+				return
+			}
+			h.respondBoxSetItems(w, r, user, bs, q.StartIndex, q.Limit, firstSortBy(q.SortBy), q.Descending)
+			return
+		}
+	}
+	if boxSetQueryTypes(q.Types) {
+		var scopedLibs []string
+		itemIDs := q.ListItemIDs
+		if q.ParentID != "" {
+			if lib, lerr := h.db.GetLibrary(q.ParentID); lerr == nil {
+				if !h.canAccessLibrary(user, lib.ID) {
+					writeJSON(w, http.StatusOK, dto.QueryResult{
+						Items:            []*dto.BaseItemDto{},
+						TotalRecordCount: 0,
+						StartIndex:       q.StartIndex,
+					})
+					return
+				}
+				scopedLibs = []string{lib.ID}
+			} else if _, ierr := h.db.GetItem(q.ParentID); ierr == nil {
+				// 也兼容 ParentId=电影ID 的写法：等价于 ListItemIds。
+				itemIDs = appendUniqueCopy(itemIDs, q.ParentID)
+			} else {
+				// 父级既不是合集/库/条目：没有可返回的合集。
+				writeJSON(w, http.StatusOK, dto.QueryResult{
+					Items:            []*dto.BaseItemDto{},
+					TotalRecordCount: 0,
+					StartIndex:       q.StartIndex,
+				})
+				return
+			}
+		}
+		h.writeBoxSetList(w, r, user, q.StartIndex, q.Limit, firstSortBy(q.SortBy), q.Descending, q.SearchTerm, scopedLibs, itemIDs)
+		return
+	}
+
 	// 对齐 Jellyfin：没有 ParentId 时父级是用户根目录，非递归只返回它的
 	// 子项（媒体库视图），而不是把整个库铺平。爆米花等客户端正是靠这个
 	// 请求拿首页，旧逻辑会一次吐出 26 万条（实测 15s / 179MB）。
@@ -1174,6 +1223,38 @@ func containsFold(list []string, v string) bool {
 	return false
 }
 
+// boxSetQueryTypes 判断查询是否只要合集（IncludeItemTypes=BoxSet）。
+// Emby 客户端找「所属合集」时会一起带 Playlist,BoxSet；LiMe 没有播放列表，
+// 忽略 Playlist 这一项，仍按合集列表返回。
+func boxSetQueryTypes(types []string) bool {
+	if len(types) == 0 {
+		return false
+	}
+	hasBoxSet := false
+	for _, t := range types {
+		switch {
+		case strings.EqualFold(t, "BoxSet"):
+			hasBoxSet = true
+		case strings.EqualFold(t, "Playlist"):
+		default:
+			return false
+		}
+	}
+	return hasBoxSet
+}
+
+// appendUniqueCopy 返回追加 v 后的副本（不改原切片，且已存在时不重复追加）。
+func appendUniqueCopy(list []string, v string) []string {
+	for _, s := range list {
+		if s == v {
+			return list
+		}
+	}
+	out := make([]string, 0, len(list)+1)
+	out = append(out, list...)
+	return append(out, v)
+}
+
 func appendUnique(list []string, v string) []string {
 	for _, s := range list {
 		if s == v {
@@ -1200,6 +1281,15 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("itemId")
 	it, err := h.db.GetItem(id)
 	if err != nil {
+		// 合集（BoxSet）单独存在 boxsets 表，不在 items 表里。
+		if bs, berr := h.db.GetBoxSet(id); berr == nil {
+			if !h.canAccessLibrary(user, bs.LibraryID) {
+				writeError(w, http.StatusNotFound, "item not found")
+				return
+			}
+			writeJSON(w, http.StatusOK, h.boxSetToDto(bs, user))
+			return
+		}
 		// 媒体库本身也是 Jellyfin 的 CollectionFolder。Infuse 打开库时会
 		// 请求 /Users/{id}/Items/{libraryId}，不能只查 items 表。
 		if lib, lerr := h.db.GetLibrary(id); lerr == nil {
@@ -1531,7 +1621,7 @@ func (h *Handler) mediaStreamDtos(r *http.Request, itemID string, s *store.Media
 				DeliveryUrl:            h.subtitleURL(r, itemID, s.ID, index, sub.Format),
 				Language:               sub.Language,
 				Title:                  sub.Title,
-				DisplayTitle:           sub.Title,
+				DisplayTitle:           externalSubtitleDisplayTitle(sub),
 			})
 		}
 	}
@@ -2098,6 +2188,7 @@ func (h *Handler) parseItemQuery(r *http.Request, userID string) store.ItemQuery
 	q := store.ItemQuery{
 		UserID:          userID,
 		IDs:             splitCSV(v.Get("Ids")),
+		ListItemIDs:     queryList(v, "ListItemIds", "listItemIds", "ListItemId"),
 		NameStartsWith:  v.Get("NameStartsWith"),
 		ParentID:        v.Get("ParentId"),
 		Recursive:       strings.EqualFold(v.Get("Recursive"), "true"),
@@ -2411,6 +2502,17 @@ func subtitleDisplayTitle(st *store.MediaStream) string {
 	default:
 		return st.Title
 	}
+}
+
+// externalSubtitleDisplayTitle 让外挂字幕和内嵌字幕用同一套显示规则：
+// 「语言 (格式)」，如 Japanese (ASS)、Simplified Chinese (SRT)。
+func externalSubtitleDisplayTitle(sub strm.Subtitle) string {
+	return subtitleDisplayTitle(&store.MediaStream{
+		Type:     "Subtitle",
+		Language: sub.Language,
+		Title:    sub.Title,
+		Codec:    sub.Format,
+	})
 }
 
 func subtitleEnglishLabel(code, title string) string {

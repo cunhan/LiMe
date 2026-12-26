@@ -37,6 +37,10 @@ func (h *Handler) itemCounts(w http.ResponseWriter, r *http.Request) {
 	}
 	total := counts[store.TypeMovie] + counts[store.TypeSeries] +
 		counts[store.TypeSeason] + counts[store.TypeEpisode]
+	boxSets, err := h.db.CountBoxSets(libIDs)
+	if err != nil {
+		boxSets = 0
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"MovieCount":      counts[store.TypeMovie],
@@ -47,7 +51,7 @@ func (h *Handler) itemCounts(w http.ResponseWriter, r *http.Request) {
 		"AlbumCount":      0,
 		"SongCount":       0,
 		"MusicVideoCount": 0,
-		"BoxSetCount":     0,
+		"BoxSetCount":     boxSets,
 		"BookCount":       0,
 		"TrailerCount":    0,
 		"ProgramCount":    0,
