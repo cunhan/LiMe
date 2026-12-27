@@ -151,14 +151,22 @@ ON CONFLICT(id) DO UPDATE SET
   -- 本地海报/背景图被删后，重解析拿不到新路径；旧值如果指向本次扫描的目录、
   -- 文件却已经不在了，必须清空，否则客户端会一直请求不存在的文件。
   -- 其它版本目录/剧集根目录的本地图不动，避免多版本互相覆盖。
+  -- 刮削写入媒体目录的 media: 图不降级为 local:，保证回填任务仍能替换它；
+  -- 本地图被删时才清空指向本次扫描目录的旧 local: 路径。
   image_path = CASE
-                 WHEN excluded.image_path <> '' THEN excluded.image_path
+                 WHEN excluded.image_path <> '' THEN
+                   CASE WHEN items.image_path LIKE 'media:%'
+                             AND ? <> '' AND instr(substr(items.image_path, 7), ? || '/') = 1
+                        THEN items.image_path ELSE excluded.image_path END
                  WHEN items.image_path LIKE 'local:%'
                       AND ? <> '' AND instr(substr(items.image_path, 7), ? || '/') = 1
                    THEN ''
                  ELSE items.image_path END,
   backdrop_path = CASE
-                    WHEN excluded.backdrop_path <> '' THEN excluded.backdrop_path
+                    WHEN excluded.backdrop_path <> '' THEN
+                      CASE WHEN items.backdrop_path LIKE 'media:%'
+                                AND ? <> '' AND instr(substr(items.backdrop_path, 7), ? || '/') = 1
+                           THEN items.backdrop_path ELSE excluded.backdrop_path END
                     WHEN items.backdrop_path LIKE 'local:%'
                          AND ? <> '' AND instr(substr(items.backdrop_path, 7), ? || '/') = 1
                       THEN ''
@@ -166,7 +174,10 @@ ON CONFLICT(id) DO UPDATE SET
   -- 本地 clearlogo 优先；重扫不带本地图时保留刮削/手动上传的 logo，
   -- 只有指向本次扫描目录的 local: 图被删了才清空。
   logo_path = CASE
-                WHEN excluded.logo_path <> '' THEN excluded.logo_path
+                WHEN excluded.logo_path <> '' THEN
+                  CASE WHEN items.logo_path LIKE 'media:%'
+                            AND ? <> '' AND instr(substr(items.logo_path, 7), ? || '/') = 1
+                       THEN items.logo_path ELSE excluded.logo_path END
                 WHEN items.logo_path LIKE 'local:%'
                      AND ? <> '' AND instr(substr(items.logo_path, 7), ? || '/') = 1
                   THEN ''
@@ -180,6 +191,7 @@ ON CONFLICT(id) DO UPDATE SET
 		it.ProductionYear, it.IndexNumber, it.ParentIndexNumber, it.SeriesID, it.SeasonID, it.TmdbID,
 		it.SeriesStatus, it.RunTimeTicks, it.OfficialRating, it.CommunityRating, it.PremiereDate, it.ImagePath,
 		it.BackdropPath, it.LogoPath, it.Genres, it.People, it.ScrapedAt, it.CreatedAt.Unix(), now,
+		it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir,
 		it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir,
 	)
 	return err
@@ -706,7 +718,7 @@ SELECT DISTINCT e.image_path
 FROM items e
 JOIN items s ON s.id = e.series_id
 WHERE e.type = 'Episode'
-  AND e.image_path LIKE 'images/%'
+  AND (e.image_path LIKE 'images/%' OR e.image_path LIKE 'tmdb:%')
   AND e.image_path NOT LIKE '%' || e.id || '-primary-%'
   AND e.image_path <> s.image_path`)
 	if err != nil {
@@ -789,7 +801,7 @@ func (d *DB) UpdateItemImage(id, imagePath string) error {
 }
 
 // RepointEpisodeImagesToSeriesPoster 把单集封面统一改成剧集海报。
-// 只动刮削下载的图（images/ 下的 <hash>.jpg），面板上传的封面和
+// 只动刮削产生的图（历史 images/ 缓存和 tmdb: 剧照链接），面板上传的封面和
 // local: 本地海报保持不变；剧集还没有海报的条目先跳过，等刮削补上。
 func (d *DB) RepointEpisodeImagesToSeriesPoster() (int64, error) {
 	res, err := d.Exec(`
@@ -797,7 +809,7 @@ UPDATE items
    SET image_path = (SELECT s.image_path FROM items s WHERE s.id = items.series_id)
  WHERE type = 'Episode'
    AND series_id <> ''
-   AND image_path LIKE 'images/%'
+   AND (image_path LIKE 'images/%' OR image_path LIKE 'tmdb:%')
    AND image_path NOT LIKE '%' || id || '-primary-%'
    AND EXISTS (
      SELECT 1 FROM items s

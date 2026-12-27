@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -17,10 +19,21 @@ import (
 	"sync"
 
 	"golang.org/x/image/draw"
+
+	"lime/internal/mediaimage"
 )
 
-// itemImage 提供海报/背景图。图是刮削时下载到 data/images 的本地文件，
-// 不走网盘也不依赖 TMDB 在线可用性。
+// stillCacheFetch 供测试替换，避免单测访问 TMDB。
+var stillCacheFetch = func(h *Handler, ctx context.Context, rel string) (string, error) {
+	if h.scraper == nil {
+		return "", errors.New("scraper unavailable")
+	}
+	return h.scraper.DownloadStillToCache(ctx, rel)
+}
+
+// itemImage 提供海报/背景/Logo/单集剧照。
+// 海报/背景/Logo 位于媒体目录（与 Emby 共用）或本地目录；单集剧照只存 TMDB 链接，
+// 客户端请求时才按需下载到缓存目录。
 func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 	it, err := h.db.GetItemImageInfo(r.PathValue("itemId"))
 	if err != nil {
@@ -44,7 +57,7 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "image not found")
 				return
 			}
-			full, ok := h.resolveItemImagePath(rel)
+			full, ok := h.resolveItemImage(r.Context(), rel)
 			if !ok {
 				writeError(w, http.StatusNotFound, "image not found")
 				return
@@ -122,7 +135,7 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	full, ok := h.resolveItemImagePath(rel)
+	full, ok := h.resolveItemImage(r.Context(), rel)
 	if !ok {
 		writeError(w, http.StatusNotFound, "image not found")
 		return
@@ -130,13 +143,31 @@ func (h *Handler) itemImage(w http.ResponseWriter, r *http.Request) {
 	h.serveItemImageFile(w, r, full)
 }
 
-// resolveItemImagePath 把 items.image_path 解析成真实文件路径，支持两种来源：
+// resolveItemImage 把 items 里的图片字段解析成真实文件路径，支持四种来源：
 //
 //	local:/abs/path      媒体目录里自带的本地海报，原地读取不复制
-//	images/<hash>.jpg    刮削时下载到 data/images 的图片（相对 DataDir）
+//	media:/abs/path      刮削写入媒体目录、与 Emby 共用的图片
+//	tmdb:<size>/<path>   单集剧照链接，按需下载到 image-cache/stills
+//	images/<hash>.jpg    历史遗留的 data/images 缓存图（相对 DataDir）
+func (h *Handler) resolveItemImage(ctx context.Context, rel string) (string, bool) {
+	if mediaimage.IsTMDBLink(rel) {
+		full, err := stillCacheFetch(h, ctx, rel)
+		if err != nil {
+			h.log.Warn("fetch tmdb still failed", "rel", rel, "err", err)
+			return "", false
+		}
+		if st, err := os.Stat(full); err == nil && st.Mode().IsRegular() {
+			return full, true
+		}
+		return "", false
+	}
+	return h.resolveItemImagePath(rel)
+}
+
+// resolveItemImagePath 解析本地或数据目录中的图片，不触发按需下载。
 func (h *Handler) resolveItemImagePath(rel string) (string, bool) {
-	if strings.HasPrefix(rel, "local:") {
-		full := filepath.Clean(filepath.FromSlash(strings.TrimPrefix(rel, "local:")))
+	if mediaimage.IsLocal(rel) || mediaimage.IsMedia(rel) {
+		full := mediaimage.FullPath(rel)
 		if !h.localMediaImageAllowed(full) {
 			return "", false
 		}
@@ -159,7 +190,7 @@ func (h *Handler) resolveItemImagePath(rel string) (string, bool) {
 	return full, true
 }
 
-// localMediaImageAllowed 只允许读取媒体库根目录下的文件，防止 local: 路径穿越。
+// localMediaImageAllowed 只允许读取媒体库根目录下的文件，防止 local:/media: 路径穿越。
 func (h *Handler) localMediaImageAllowed(full string) bool {
 	if !filepath.IsAbs(full) {
 		return false

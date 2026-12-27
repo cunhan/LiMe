@@ -20,6 +20,7 @@
 - 查看收藏合集时返回全部合集：合集不在 `items` 表，客户端的 `IsFavorite=true` / `Filters=IsFavorite` 筛选被合集列表忽略，且合集无法收藏。新增 `boxset_favorites` 表保存按用户的合集收藏，收藏开关与 `/BoxSets`、`/Items?IncludeItemTypes=BoxSet`、`/Users/{id}/FavoriteItems`、`/UserItems/{id}/UserData` 全链路支持收藏与筛选。
 - 看完一集但没打开下一集的剧从「继续观看」栏目消失：原先 `/Items/Resume` 与首页 `ContinueWatching` 只认 `position_ticks > 0` 的未完成进度，看完一集后进度清零即被移出。现在合并 NextUp 的下一集并按最近观看时间排序、按剧去重，同时尊重 `HideFromResume`、媒体库权限、`IncludeItemTypes` 与显式 `IsResumable=true`。
 - 运维面板更新检测写死上游 `Anboyyt/LiMe` 且 `edge` 构建无法提示更新：现在默认检查部署仓库 `cunhan/LiMe`（可用 `LIME_UPDATE_REPO=owner/repo` 覆盖），发布版按 tag 语义版本比对，`edge` 构建由 CI 注入 `LIME_BUILD_SHA` 并与 main 分支最新提交比对。
+- 刮削图片改为与 Emby 共用媒体目录并按需下载剧照：海报/背景/季海报/ClearLogo 写入媒体目录（`poster.jpg` / `fanart.jpg` / `seasonNN-poster.jpg` / `clearlogo.png`，`media:` 前缀保护不被重扫降级），废弃下载到 `data/images`；单集剧照只存 `tmdb:` 链接，客户端请求时才下载到 `image-cache/stills`；启动时一次性迁移历史 `images/` 缓存并清理无引用旧图。
 
 ## [v1.23.40] - 2026-12-26
 

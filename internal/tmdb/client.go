@@ -703,26 +703,65 @@ func firstN(s string, n int) string {
 	return s[:n]
 }
 
-// DownloadImage 下载图片到 dir，返回相对路径（形如 images/xxx.jpg）。
-// 同一张图已存在时直接复用。
+// DownloadImage 下载图片到 dir/images，返回相对路径（形如 images/xxx.jpg）。
+// 同一张图已存在时直接复用；保留用于测试与历史调用，新刮削流程请使用 DownloadImageTo。
 func (c *Client) DownloadImage(ctx context.Context, imagePath, size, dir string) (string, error) {
 	if imagePath == "" {
 		return "", nil
 	}
 
-	name := imageName(size+imagePath, imageExt(imagePath))
+	name := imageName(size+imagePath, ImageExt(imagePath))
 	rel := filepath.ToSlash(filepath.Join("images", name))
 	full := filepath.Join(dir, filepath.FromSlash(rel))
 	if st, err := os.Stat(full); err == nil && st.Size() > 0 {
 		return rel, nil
 	}
-
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	if err := c.DownloadImageTo(ctx, imagePath, size, full); err != nil {
 		return "", err
 	}
+	return rel, nil
+}
 
-	u := c.imageBase + "/" + size + imagePath
-	// 长跑后偶发连接卡死：图片单独用 HTTP/1.1 客户端，失败时丢连接重试。
+// DownloadImageTo 把 TMDB 图片原子下载到指定路径（媒体目录共用图或剧照缓存）。
+func (c *Client) DownloadImageTo(ctx context.Context, imagePath, size, full string) error {
+	if imagePath == "" || full == "" {
+		return errors.New("empty image path")
+	}
+	resp, err := c.fetchImage(ctx, c.imageBase+"/"+size+imagePath)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("tmdb image %s", resp.Status)
+	}
+
+	dir := filepath.Dir(full)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".img-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+
+	if _, err := io.Copy(tmp, io.LimitReader(resp.Body, 20<<20)); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.Rename(tmpName, full)
+}
+
+// fetchImage 长跑后偶发连接卡死：图片单独用 HTTP/1.1 客户端，失败时丢连接重试。
+func (c *Client) fetchImage(ctx context.Context, u string) (*http.Response, error) {
 	var resp *http.Response
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -734,7 +773,7 @@ func (c *Client) DownloadImage(ctx context.Context, imagePath, size, dir string)
 		}
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if rerr != nil {
-			return "", rerr
+			return nil, rerr
 		}
 		resp, err = c.img.Do(req)
 		if err == nil {
@@ -742,33 +781,11 @@ func (c *Client) DownloadImage(ctx context.Context, imagePath, size, dir string)
 		}
 		c.img.CloseIdleConnections()
 	}
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("tmdb image %s", resp.Status)
-	}
-
-	tmp, err := os.CreateTemp(dir, ".img-*")
-	if err != nil {
-		return "", err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
-	if _, err := io.Copy(tmp, io.LimitReader(resp.Body, 20<<20)); err != nil {
-		tmp.Close()
-		return "", err
-	}
-	if err := tmp.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmpName, full); err != nil {
-		return "", err
-	}
-	return rel, nil
+	return resp, err
 }
+
+// ImageExt 返回 TMDB 图片对应的本地扩展名（保留 PNG/SVG 透明通道）。
+func ImageExt(imagePath string) string { return imageExt(imagePath) }
 
 // imageExt 保留 PNG/SVG 后缀：logo 依赖透明通道，不能存成 .jpg
 // （http.ServeFile 按后缀给 Content-Type，JPEG 也会丢 alpha）。
@@ -786,3 +803,6 @@ func imageName(key, ext string) string {
 	sum := sha1.Sum([]byte(key))
 	return hex.EncodeToString(sum[:])[:24] + ext
 }
+
+// ImageName 生成缓存文件名（保留给按需下载剧照等场景使用）。
+func ImageName(key, ext string) string { return imageName(key, ext) }

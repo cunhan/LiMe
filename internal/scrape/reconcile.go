@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"lime/internal/mediaimage"
 )
 
 // imageRefsSigKey 保存上次核对时 data/images 目录的签名（mtime+size）。
@@ -19,6 +21,12 @@ const imageRefsSigKey = "image_refs_sig"
 func (s *Scraper) ReconcileImageRefs() (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
+	}
+	// 媒体目录共用图（media:）被 Emby/用户删掉时也要清掉引用，让缺图回填补齐。
+	if cleared, err := s.reconcileMediaRefs(); err != nil {
+		s.log.Warn("reconcile media image refs failed", "err", err)
+	} else if cleared > 0 {
+		return cleared, nil
 	}
 	dataDir := strings.TrimSpace(s.cfg.DataDir)
 	if dataDir == "" {
@@ -113,4 +121,32 @@ func listImageFiles(dir string) (map[string]struct{}, error) {
 		out["images/"+e.Name()] = struct{}{}
 	}
 	return out, nil
+}
+
+// reconcileMediaRefs 核对媒体目录共用图是否还在；只处理由刮削写入的 media: 路径。
+func (s *Scraper) reconcileMediaRefs() (int64, error) {
+	refs, err := s.db.MediaImageRefs()
+	if err != nil || len(refs) == 0 {
+		return 0, err
+	}
+	missing := make([]string, 0)
+	for _, rel := range refs {
+		full := mediaimage.FullPath(rel)
+		if full == "" || !s.mediaDirAllowed(filepath.Dir(full)) {
+			continue
+		}
+		if st, err := os.Stat(full); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			missing = append(missing, rel)
+		}
+	}
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	sort.Strings(missing)
+	cleared, err := s.db.ClearImageRefs(missing)
+	if err == nil && s.log != nil {
+		s.log.Warn("media image refs missing; cleared for backfill",
+			"files_missing", len(missing), "refs_cleared", cleared)
+	}
+	return cleared, err
 }

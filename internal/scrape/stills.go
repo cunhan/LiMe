@@ -5,11 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"lime/internal/mediaimage"
 	"lime/internal/nightly"
 	"lime/internal/store"
 )
@@ -21,7 +21,7 @@ func (s *Scraper) StillStatus() BackfillStatus {
 	return s.still
 }
 
-// StartStillBackfill 按当前尺寸重新下载单集剧照；与海报/背景图任务互斥。
+// StartStillBackfill 按当前尺寸重新获取单集剧照链接；与海报/背景图任务互斥。
 func (s *Scraper) StartStillBackfill() bool {
 	s.backdropMu.Lock()
 	if s.backdrop.Running || s.poster.Running || s.still.Running || s.art.Running {
@@ -150,8 +150,7 @@ func (s *Scraper) finishStill(err error) {
 	nightly.Unlock("still")
 }
 
-// refreshSeasonStills 按当前尺寸重下一季的剧照。替换成功后删掉旧尺寸文件，
-// 每个单集只保留一个版本。
+// refreshSeasonStills 按当前尺寸更新一季的剧照链接（不落盘，客户端按需下载）。
 func (s *Scraper) refreshSeasonStills(ctx context.Context, ss store.SeriesSeason) error {
 	sd, err := s.tmdb().SeasonDetail(ctx, ss.TmdbID, ss.Season)
 	if err != nil {
@@ -168,20 +167,15 @@ func (s *Scraper) refreshSeasonStills(ctx context.Context, ss store.SeriesSeason
 		if err != nil {
 			return err
 		}
-		still, err := s.tmdb().DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir)
-		if err != nil {
-			s.log.Warn("download episode still failed", "item", item.ID, "err", err)
-			continue
-		}
+		still := mediaimage.TMDBLink(s.StillSize(), ep.StillPath)
 		if still == "" || still == item.ImagePath {
 			continue
 		}
-		old := item.ImagePath
 		if err := s.db.UpdateItemImage(item.ID, still); err != nil {
 			s.log.Warn("update episode still failed", "item", item.ID, "err", err)
 			continue
 		}
-		s.removeReplacedStill(old, still)
+		s.removeReplacedStill(item.ImagePath, still)
 	}
 	if ss.SeasonID != "" {
 		_ = s.db.MarkSeasonStillsChecked(ss.SeasonID)
@@ -191,9 +185,10 @@ func (s *Scraper) refreshSeasonStills(ctx context.Context, ss store.SeriesSeason
 	return nil
 }
 
-// removeReplacedStill 删掉已被替换、且没有任何条目再引用的旧剧照文件。
+// removeReplacedStill 删掉已被替换、且没有任何条目再引用的历史剧照缓存文件。
+// tmdb: 链接不占空间，无需删除。
 func (s *Scraper) removeReplacedStill(old, current string) {
-	if old == "" || old == current || !store.TMDBImagePath(old) || strings.Contains(old, "..") {
+	if old == "" || old == current || !mediaimage.IsLegacyCache(old) {
 		return
 	}
 	n, err := s.db.CountPosterRefs(old)
@@ -205,7 +200,7 @@ func (s *Scraper) removeReplacedStill(old, current string) {
 	}
 }
 
-// CleanupEpisodeStills 把单集封面改回剧集海报，并删除不再被引用的剧照文件。
+// CleanupEpisodeStills 把单集封面改回剧集海报，并清理不再被引用的历史剧照缓存文件。
 // 返回删除的文件数。刮削或图片任务进行中时拒绝执行，避免删到正在写入的图。
 func (s *Scraper) CleanupEpisodeStills() (int, error) {
 	if s.maintenanceBusy() {
@@ -222,7 +217,7 @@ func (s *Scraper) CleanupEpisodeStills() (int, error) {
 
 	removed := 0
 	for _, rel := range paths {
-		if !store.TMDBImagePath(rel) || strings.Contains(rel, "..") {
+		if !mediaimage.IsLegacyCache(rel) {
 			continue
 		}
 		refs, err := s.db.CountPosterRefs(rel)

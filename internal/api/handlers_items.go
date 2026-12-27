@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"lime/internal/dto"
+	"lime/internal/mediaimage"
 	"lime/internal/resolution"
 	"lime/internal/store"
 	"lime/internal/strm"
@@ -57,7 +58,7 @@ func imageTag(path string) string {
 	if path == "" {
 		return ""
 	}
-	if !strings.HasPrefix(path, "local:") {
+	if !mediaimage.IsLocal(path) && !mediaimage.IsMedia(path) {
 		return hashImageTagKey(path)
 	}
 	now := imageTagNow()
@@ -70,8 +71,10 @@ func imageTag(path string) string {
 	imageTagCache.Unlock()
 
 	key := path
-	if st, err := os.Stat(strings.TrimPrefix(path, "local:")); err == nil {
-		key = fmt.Sprintf("%s|%d|%d", path, st.ModTime().UnixNano(), st.Size())
+	if full := mediaimage.FullPath(path); full != "" {
+		if st, err := os.Stat(full); err == nil {
+			key = fmt.Sprintf("%s|%d|%d", path, st.ModTime().UnixNano(), st.Size())
+		}
 	}
 	tag := hashImageTagKey(key)
 

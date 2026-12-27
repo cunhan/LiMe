@@ -1,0 +1,208 @@
+package scrape
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"lime/internal/mediaimage"
+	"lime/internal/store"
+)
+
+// MigrateLegacyImages 启动时一次性把历史 data/images 缓存图迁移到媒体目录：
+// 海报/背景/季海报/ClearLogo 复制为与 Emby 共用的文件名并改库路径为 media:；
+// 单集剧照查 TMDB 转为 tmdb: 按需链接，不再占用磁盘。
+// 迁移幂等，失败条目保留旧引用，不删除任何源文件；全部成功后才清理无引用旧缓存。
+func (s *Scraper) MigrateLegacyImages(ctx context.Context) error {
+	refs, err := s.db.LegacyImageRefs()
+	if err != nil || len(refs) == 0 {
+		return err
+	}
+	s.log.Info("migrate legacy images start", "refs", len(refs))
+
+	items := make(map[string]*store.Item, 64)
+	dirs := make(map[string]string, 64)
+	for _, ref := range refs {
+		if _, ok := items[ref.ItemID]; ok {
+			continue
+		}
+		it, err := s.db.GetItem(ref.ItemID)
+		if err != nil {
+			continue
+		}
+		items[ref.ItemID] = it
+		if dir, ok := s.db.MediaDirForItem(it); ok && s.mediaDirAllowed(dir) {
+			dirs[ref.ItemID] = dir
+		}
+	}
+
+	// 单集历史剧照反查 TMDB StillPath，转成按需链接。
+	var episodes []*store.Item
+	for _, ref := range refs {
+		if ref.Column != "image_path" {
+			continue
+		}
+		if it := items[ref.ItemID]; it != nil && it.Type == store.TypeEpisode {
+			episodes = append(episodes, it)
+		}
+	}
+	stillLinks := s.resolveStillLinks(ctx, episodes)
+
+	migrated, linked, failed := 0, 0, 0
+	for _, ref := range refs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		it := items[ref.ItemID]
+		if it == nil {
+			failed++
+			continue
+		}
+		if ref.Column == "image_path" && it.Type == store.TypeEpisode {
+			// 拿不到剧照链接时清空，由单集回退到剧集海报，不再引用旧缓存。
+			link := stillLinks[it.ID]
+			if err := s.db.SetItemImageColumn(it.ID, ref.Column, link); err != nil {
+				failed++
+				continue
+			}
+			linked++
+			continue
+		}
+		dir := dirs[it.ID]
+		if dir == "" {
+			failed++
+			continue
+		}
+		kind, season := kindForColumn(it, ref.Column)
+		src := filepath.Join(s.cfg.DataDir, filepath.FromSlash(ref.Path))
+		name := mediaimage.FileName(kind, extOf(src), season)
+		if name == "" {
+			failed++
+			continue
+		}
+		dest := filepath.Join(dir, name)
+		if err := copyFileAtomic(src, dest); err != nil {
+			s.log.Warn("copy legacy image failed", "item", it.ID, "src", src, "dest", dest, "err", err)
+			failed++
+			continue
+		}
+		if err := s.db.SetItemImageColumn(it.ID, ref.Column, mediaimage.Encode(dest)); err != nil {
+			failed++
+			continue
+		}
+		migrated++
+	}
+	s.log.Info("migrate legacy images done", "migrated", migrated, "stills_linked", linked, "failed", failed)
+
+	if failed == 0 && ctx.Err() == nil {
+		if res, err := s.CleanupStorage(); err != nil {
+			s.log.Warn("cleanup legacy image cache failed", "err", err)
+		} else {
+			s.log.Info("legacy image cache cleaned", "removed", res.RemovedFiles, "bytes", res.RemovedBytes)
+		}
+	}
+	return nil
+}
+
+// resolveStillLinks 按 (tmdbID, season) 缓存季详情，把单集历史剧照映射到 TMDB 链接。
+func (s *Scraper) resolveStillLinks(ctx context.Context, episodes []*store.Item) map[string]string {
+	out := make(map[string]string, len(episodes))
+	client := s.tmdb()
+	if client == nil || !client.Enabled() || len(episodes) == 0 {
+		return out
+	}
+	type seasonKey struct {
+		tmdbID string
+		season int
+	}
+	cache := make(map[seasonKey]map[int]string)
+	for _, ep := range episodes {
+		if ctx.Err() != nil {
+			break
+		}
+		series, err := s.db.GetItem(ep.SeriesID)
+		if err != nil || series.TmdbID == "" {
+			continue
+		}
+		season := ep.ParentIndexNumber
+		if season < 0 {
+			season = 0
+		}
+		key := seasonKey{series.TmdbID, season}
+		stills, ok := cache[key]
+		if !ok {
+			stills = make(map[int]string)
+			sd, err := client.SeasonDetail(ctx, series.TmdbID, season)
+			if err != nil {
+				s.log.Warn("migrate stills: season detail failed", "tmdb", series.TmdbID, "season", season, "err", err)
+			} else {
+				for _, e := range sd.Episodes {
+					if e.StillPath != "" {
+						stills[e.EpisodeNumber] = e.StillPath
+					}
+				}
+			}
+			cache[key] = stills
+			s.pace()
+		}
+		if p := stills[ep.IndexNumber]; p != "" {
+			out[ep.ID] = mediaimage.TMDBLink(s.StillSize(), p)
+		}
+	}
+	return out
+}
+
+func kindForColumn(it *store.Item, column string) (kind, season string) {
+	switch column {
+	case "backdrop_path":
+		return "backdrop", ""
+	case "logo_path":
+		return "logo", ""
+	default:
+		if it.Type == store.TypeSeason {
+			return "season", strconv.Itoa(it.IndexNumber)
+		}
+		return "poster", ""
+	}
+}
+
+func extOf(src string) string {
+	ext := strings.ToLower(filepath.Ext(src))
+	switch ext {
+	case ".png", ".svg", ".webp":
+		return ext
+	}
+	return ".jpg"
+}
+
+func copyFileAtomic(src, dest string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".art-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := io.Copy(tmp, io.LimitReader(in, 20<<20)); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.Rename(tmpName, dest)
+}

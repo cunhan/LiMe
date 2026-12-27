@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"lime/internal/config"
+	"lime/internal/mediaimage"
 	"lime/internal/store"
 )
 
@@ -31,11 +32,12 @@ func TestRefreshBackdropPicksLargestAndReplaces(t *testing.T) {
 	if err := db.UpsertItem(&store.Item{
 		ID: "m1", LibraryID: "lib", ParentID: "lib",
 		Type: store.TypeMovie, Name: "电影", TmdbID: "123",
-		BackdropPath: "images/old.jpg",
+		BackdropPath: "images/0123456789abcdef01234567.jpg",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	oldFile := filepath.Join(dir, "images", "old.jpg")
+	setupMediaLibrary(t, db, dir, "m1")
+	oldFile := filepath.Join(dir, "images", "0123456789abcdef01234567.jpg")
 	if err := os.MkdirAll(filepath.Dir(oldFile), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +72,7 @@ func TestRefreshBackdropPicksLargestAndReplaces(t *testing.T) {
 	s.paceInterval = 0
 
 	if err := s.refreshBackdrop(context.Background(), store.BackdropItem{
-		ID: "m1", Type: store.TypeMovie, TmdbID: "123", BackdropPath: "images/old.jpg",
+		ID: "m1", Type: store.TypeMovie, TmdbID: "123", BackdropPath: "images/0123456789abcdef01234567.jpg",
 	}); err != nil {
 		t.Fatalf("refreshBackdrop: %v", err)
 	}
@@ -79,15 +81,18 @@ func TestRefreshBackdropPicksLargestAndReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if it.BackdropPath == "" || it.BackdropPath == "images/old.jpg" {
-		t.Fatalf("backdrop 未更新：%q", it.BackdropPath)
+	if !mediaimage.IsMedia(it.BackdropPath) || filepath.Base(mediaimage.FullPath(it.BackdropPath)) != "fanart.jpg" {
+		t.Fatalf("backdrop 未写入媒体目录 fanart.jpg：%q", it.BackdropPath)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(it.BackdropPath)))
+	data, err := os.ReadFile(mediaimage.FullPath(it.BackdropPath))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(data) != "BIG" {
 		t.Fatalf("下载的不是最大分辨率图：%q", data)
+	}
+	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
+		t.Fatalf("旧缓存图应被清理：%v", err)
 	}
 	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
 		t.Fatalf("旧背景图应被删除，stat err = %v", err)

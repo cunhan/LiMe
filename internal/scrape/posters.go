@@ -5,11 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"lime/internal/mediaimage"
 	"lime/internal/nightly"
 	"lime/internal/store"
 )
@@ -176,13 +176,17 @@ func (s *Scraper) refreshPoster(ctx context.Context, it store.PosterItem) error 
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 		return nil
 	}
-	rel, err := s.tmdb().DownloadImage(ctx, path, s.PosterSize(), s.cfg.DataDir)
+	item, err := s.db.GetItem(it.ID)
 	if err != nil {
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
 		return err
 	}
+	rel := s.downloadMediaImage(ctx, item, "poster", path, s.PosterSize(), "")
+	if rel == "" {
+		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, "海报写入失败")
+		return errors.New("download poster failed")
+	}
 	_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
-	if rel == "" || rel == it.ImagePath {
+	if rel == it.ImagePath {
 		return nil
 	}
 	// 原本没有海报：只改这一条。走 ReplacePoster 的话空旧路径会命中所有空海报条目。
@@ -192,13 +196,17 @@ func (s *Scraper) refreshPoster(ctx context.Context, it store.PosterItem) error 
 	if err := s.db.ReplacePoster(it.ImagePath, rel); err != nil {
 		return err
 	}
-	s.removeOldPoster(it.ImagePath)
+	s.removeOldPoster(it.ImagePath, rel)
 	return nil
 }
 
-// removeOldPoster 删掉已经没有任何条目引用的旧图。路径只允许 images/ 下的相对路径。
-func (s *Scraper) removeOldPoster(rel string) {
-	if !strings.HasPrefix(rel, "images/") || strings.Contains(rel, "..") {
+// removeOldPoster 删掉已经没有任何条目引用的旧图，支持媒体目录与历史缓存。
+func (s *Scraper) removeOldPoster(rel, current string) {
+	if mediaimage.IsMedia(rel) {
+		s.removeOldMediaImage(rel, current, s.db.CountPosterRefs)
+		return
+	}
+	if !mediaimage.IsLegacyCache(rel) {
 		return
 	}
 	n, err := s.db.CountPosterRefs(rel)

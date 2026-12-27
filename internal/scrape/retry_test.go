@@ -34,6 +34,7 @@ func newRetryTestScraper(t *testing.T, handler http.Handler) (*Scraper, *store.D
 	}); err != nil {
 		t.Fatal(err)
 	}
+	setupMediaLibrary(t, db, dir, "m1")
 
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
@@ -64,11 +65,16 @@ func waitRetry(t *testing.T, s *Scraper) RetryStatus {
 
 func TestFailedRetryClearsFailureOnSuccess(t *testing.T) {
 	s, db := newRetryTestScraper(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/movie/123" {
-			_, _ = w.Write([]byte(`{"id":123,"title":"电影","overview":"ok"}`))
-			return
+		switch {
+		case r.URL.Path == "/movie/123":
+			_, _ = w.Write([]byte(`{"id":123,"title":"电影","overview":"ok","poster_path":"/p.jpg","backdrop_path":"/b.jpg"}`))
+		case r.URL.Path == "/movie/123/images":
+			_, _ = w.Write([]byte(`{"logos":[]}`))
+		case strings.HasSuffix(r.URL.Path, ".jpg"):
+			_, _ = w.Write([]byte("IMG"))
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	}))
 	if err := db.RecordScrapeFailure("m1", store.FailureNotFound, "old"); err != nil {
 		t.Fatal(err)

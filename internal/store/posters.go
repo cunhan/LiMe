@@ -1,8 +1,7 @@
 package store
 
 import (
-	"path"
-	"strings"
+	"lime/internal/mediaimage"
 )
 
 // PosterItem 是海报回填需要的最小条目信息。
@@ -37,8 +36,8 @@ func (d *DB) PosterBackfillItems() ([]PosterItem, error) {
 		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.ImagePath); err != nil {
 			return nil, err
 		}
-		// 空路径是要补的；非空时只接受 TMDB 下载的图，其余视为用户自己的封面。
-		if it.ImagePath != "" && !TMDBImagePath(it.ImagePath) {
+		// 空路径是要补的；非空时只接受刮削写入的图，其余视为用户自己的封面。
+		if it.ImagePath != "" && !IsScrapedImagePath(it.ImagePath) {
 			continue
 		}
 		out = append(out, it)
@@ -53,27 +52,17 @@ func (d *DB) SetPoster(id, rel string) error {
 	return err
 }
 
-// TMDBImagePath 判断相对路径是否是刮削下载的图：images/<24 位十六进制>.<ext>。
+// TMDBImagePath 判断相对路径是否是历史 data/images 缓存图：images/<24 位十六进制>.<ext>。
 // 面板上传的图、动图封面都不符合这个形状。
 func TMDBImagePath(rel string) bool {
-	if !strings.HasPrefix(rel, "images/") {
-		return false
-	}
-	base := path.Base(rel)
-	ext := path.Ext(base)
-	if ext != ".jpg" && ext != ".png" {
-		return false
-	}
-	name := strings.TrimSuffix(base, ext)
-	if len(name) != 24 {
-		return false
-	}
-	for _, c := range name {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return mediaimage.IsLegacyCache(rel)
+}
+
+// IsScrapedImagePath 判断是否是刮削产生、可由回填任务替换的图片路径，
+// 包括媒体目录共用图（media:）、剧照链接（tmdb:）和历史缓存图。
+// 用户自带的 local: 图与面板上传的封面不算。
+func IsScrapedImagePath(rel string) bool {
+	return mediaimage.IsScraped(rel)
 }
 
 // ReplacePoster 把同组条目的海报一起换掉：季/集通常共享剧集海报，
@@ -116,7 +105,7 @@ func (d *DB) CountPosterRefs(rel string) (int, error) {
 }
 
 // PosterBackfillItemsPage 按 id 游标分页返回海报回填条目。
-// SQL 先排除 local: 和明显不是 TMDB 缓存的路径，再在 Go 里用 TMDBImagePath 校验。
+// SQL 先排除 local: 和面板上传的封面，再在 Go 里用 IsScrapedImagePath 校验。
 func (d *DB) PosterBackfillItemsPage(afterID string, limit int) ([]PosterItem, error) {
 	if limit <= 0 {
 		limit = 500
@@ -126,7 +115,8 @@ func (d *DB) PosterBackfillItemsPage(afterID string, limit int) ([]PosterItem, e
 		   FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
 		    AND id > ?
-		    AND (image_path IS NULL OR image_path = '' OR image_path LIKE 'images/%')
+		    AND (image_path IS NULL OR image_path = ''
+		         OR image_path LIKE 'images/%' OR image_path LIKE 'media:%')
 		  ORDER BY id LIMIT ?`,
 		TypeMovie, TypeSeries, afterID, limit)
 	if err != nil {
@@ -140,7 +130,7 @@ func (d *DB) PosterBackfillItemsPage(afterID string, limit int) ([]PosterItem, e
 		if err := rows.Scan(&it.ID, &it.Type, &it.TmdbID, &it.ImagePath); err != nil {
 			return nil, err
 		}
-		if it.ImagePath != "" && !TMDBImagePath(it.ImagePath) {
+		if it.ImagePath != "" && !IsScrapedImagePath(it.ImagePath) {
 			continue
 		}
 		out = append(out, it)
@@ -148,14 +138,38 @@ func (d *DB) PosterBackfillItemsPage(afterID string, limit int) ([]PosterItem, e
 	return out, rows.Err()
 }
 
-// CountPosterBackfillItems 返回海报回填候选总数（面板上传封面不计入）。
+// CountPosterBackfillItems 返回海报回填候选总数（面板上传封面与本地图不计入）。
 func (d *DB) CountPosterBackfillItems() (int, error) {
 	var n int
 	err := d.QueryRow(
 		`SELECT COUNT(*) FROM items
 		  WHERE type IN (?, ?) AND tmdb_id <> '' AND tmdb_id IS NOT NULL
 		    AND (image_path IS NULL OR image_path = ''
-		         OR (image_path LIKE 'images/%' AND image_path NOT LIKE '%-primary-%'))`,
+		         OR ((image_path LIKE 'images/%' OR image_path LIKE 'media:%')
+		             AND image_path NOT LIKE '%-primary-%'))`,
 		TypeMovie, TypeSeries).Scan(&n)
 	return n, err
+}
+
+// MediaImageRefs 返回所有指向媒体目录的 media: 图片路径（去重），
+// 供核对媒体目录文件是否被外部删除。
+func (d *DB) MediaImageRefs() ([]string, error) {
+	rows, err := d.Query(`SELECT image_path FROM items WHERE image_path LIKE 'media:%'
+		UNION SELECT backdrop_path FROM items WHERE backdrop_path LIKE 'media:%'
+		UNION SELECT logo_path FROM items WHERE logo_path LIKE 'media:%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if mediaimage.IsMedia(p) {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"lime/internal/config"
+	"lime/internal/mediaimage"
 	"lime/internal/nightly"
 	"lime/internal/store"
 	"lime/internal/tmdb"
@@ -605,11 +606,8 @@ func (s *Scraper) scrapeSeasonEpisodes(ctx context.Context, it *store.Item, only
 		}
 		image := poster
 		if s.EpisodeStills() && ep.StillPath != "" {
-			if still, err := s.tmdb().DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir); err == nil && still != "" {
-				image = still
-			} else if err != nil {
-				s.log.Warn("download episode still failed", "item", item.ID, "err", err)
-			}
+			// 剧照只记录 TMDB 链接，客户端请求时再下载到缓存目录，避免刮削落盘占空间。
+			image = mediaimage.TMDBLink(s.StillSize(), ep.StillPath)
 		}
 		updates = append(updates, store.EpisodeMetadataUpdate{
 			ID: item.ID, Name: ep.Name, Overview: ep.Overview, PremiereDate: ep.AirDate,
@@ -1197,11 +1195,7 @@ func (s *Scraper) backfillStills(ctx context.Context, seasons []store.SeriesSeas
 			if err != nil {
 				continue
 			}
-			still, err := s.tmdb().DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir)
-			if err != nil {
-				s.log.Warn("download episode still failed", "item", item.ID, "err", err)
-				continue
-			}
+			still := mediaimage.TMDBLink(s.StillSize(), ep.StillPath)
 			if still == "" {
 				continue
 			}
@@ -1537,21 +1531,20 @@ func yearFromDate(date string) int {
 	return year
 }
 
-// downloadLogo 挑一张 ClearLogo 并下载。第二个返回值表示「已尝试」：
-// TMDB 没有 logo 也算尝试成功，下载失败则留待下次重试。
-func (s *Scraper) downloadLogo(ctx context.Context, logos []tmdb.Image, itemID string) (string, bool) {
+// downloadLogo 挑一张 ClearLogo 写入媒体目录（clearlogo.png，与 Emby 共用）。
+// 第二个返回值表示「已尝试」：TMDB 没有 logo 也算尝试成功，下载失败则留待下次重试。
+func (s *Scraper) downloadLogo(ctx context.Context, logos []tmdb.Image, it *store.Item) (string, bool) {
 	path := tmdb.PickLogo(logos, s.cfg.TMDBLanguage)
 	if path == "" {
-		_ = s.db.ClearScrapeFailure(itemID, store.FailureLogo)
+		_ = s.db.ClearScrapeFailure(it.ID, store.FailureLogo)
 		return "", true
 	}
-	rel, err := s.tmdb().DownloadImage(ctx, path, tmdb.LogoSize, s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download logo failed", "item", itemID, "err", err)
-		_ = s.db.RecordScrapeFailure(itemID, store.FailureLogo, err.Error())
+	rel := s.downloadMediaImage(ctx, it, "logo", path, tmdb.LogoSize, "")
+	if rel == "" {
+		_ = s.db.RecordScrapeFailure(it.ID, store.FailureLogo, "clearlogo 写入失败")
 		return "", false
 	}
-	_ = s.db.ClearScrapeFailure(itemID, store.FailureLogo)
+	_ = s.db.ClearScrapeFailure(it.ID, store.FailureLogo)
 	return rel, true
 }
 
@@ -1562,10 +1555,9 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 	}
 	s.savePeople(m.Credits.Cast)
 
-	poster, err := s.tmdb().DownloadImage(ctx, m.PosterPath, s.PosterSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download poster failed", "item", it.ID, "err", err)
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
+	poster := s.downloadMediaImage(ctx, it, "poster", m.PosterPath, s.PosterSize(), "")
+	if poster == "" {
+		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, "海报写入失败")
 	} else {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 	}
@@ -1591,16 +1583,15 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		return err
 	}
 
-	backdrop, err := s.tmdb().DownloadImage(ctx, m.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
+	backdrop := s.downloadMediaImage(ctx, it, "backdrop", m.BackdropPath, s.BackdropSize(), "")
+	if backdrop == "" {
+		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, "背景图写入失败")
 	} else {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
 		_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
 	}
-	if !strings.HasPrefix(it.LogoPath, "local:") {
-		logo, logoChecked := s.downloadLogo(ctx, m.Images.Logos, it.ID)
+	if !mediaimage.IsLocal(it.LogoPath) {
+		logo, logoChecked := s.downloadLogo(ctx, m.Images.Logos, it)
 		if logoChecked {
 			_ = s.db.UpdateItemLogo(it.ID, logo)
 		}
@@ -1610,7 +1601,7 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 
 // scrapeLogoOnly 给已刮过的老条目补 logo：只拉图片列表，不重复取 credits。
 func (s *Scraper) scrapeLogoOnly(ctx context.Context, it *store.Item) error {
-	if strings.HasPrefix(it.LogoPath, "local:") {
+	if mediaimage.IsLocal(it.LogoPath) {
 		return nil
 	}
 	var (
@@ -1625,7 +1616,7 @@ func (s *Scraper) scrapeLogoOnly(ctx context.Context, it *store.Item) error {
 	if err != nil {
 		return err
 	}
-	logo, ok := s.downloadLogo(ctx, logos, it.ID)
+	logo, ok := s.downloadLogo(ctx, logos, it)
 	if !ok {
 		return errors.New("download logo failed")
 	}
@@ -1639,10 +1630,9 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 	}
 	s.savePeople(tv.Credits.Cast)
 
-	poster, err := s.tmdb().DownloadImage(ctx, tv.PosterPath, s.PosterSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download poster failed", "item", it.ID, "err", err)
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
+	poster := s.downloadMediaImage(ctx, it, "poster", tv.PosterPath, s.PosterSize(), "")
+	if poster == "" {
+		_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, "海报写入失败")
 	} else {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 	}
@@ -1667,16 +1657,15 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 		return err
 	}
 
-	backdrop, err := s.tmdb().DownloadImage(ctx, tv.BackdropPath, s.BackdropSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download backdrop failed", "item", it.ID, "err", err)
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
+	backdrop := s.downloadMediaImage(ctx, it, "backdrop", tv.BackdropPath, s.BackdropSize(), "")
+	if backdrop == "" {
+		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, "背景图写入失败")
 	} else {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
 		_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
 	}
-	if !strings.HasPrefix(it.LogoPath, "local:") {
-		logo, logoChecked := s.downloadLogo(ctx, tv.Images.Logos, it.ID)
+	if !mediaimage.IsLocal(it.LogoPath) {
+		logo, logoChecked := s.downloadLogo(ctx, tv.Images.Logos, it)
 		if logoChecked {
 			_ = s.db.UpdateItemLogo(it.ID, logo)
 		}
@@ -1698,9 +1687,9 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 		return err
 	}
 
-	poster, err := s.tmdb().DownloadImage(ctx, sd.PosterPath, s.PosterSize(), s.cfg.DataDir)
-	if err != nil {
-		s.log.Warn("download season poster failed", "item", it.ID, "err", err)
+	poster := s.downloadMediaImage(ctx, it, "season", sd.PosterPath, s.PosterSize(), strconv.Itoa(seasonNo))
+	if poster == "" {
+		s.log.Warn("download season poster failed", "item", it.ID)
 	}
 
 	// 季没海报时用剧集海报，分级和 logo 也继承剧集
@@ -1743,11 +1732,7 @@ func (s *Scraper) scrapeSeason(ctx context.Context, it *store.Item) error {
 			image = poster
 		}
 		if s.EpisodeStills() && ep.StillPath != "" {
-			if still, err := s.tmdb().DownloadImage(ctx, ep.StillPath, s.StillSize(), s.cfg.DataDir); err != nil {
-				s.log.Warn("download episode still failed", "item", item.ID, "err", err)
-			} else if still != "" {
-				image = still
-			}
+			image = mediaimage.TMDBLink(s.StillSize(), ep.StillPath)
 		}
 		updates = append(updates, store.EpisodeMetadataUpdate{
 			ID: item.ID, Name: ep.Name, Overview: ep.Overview, PremiereDate: ep.AirDate,

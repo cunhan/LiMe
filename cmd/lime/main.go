@@ -384,6 +384,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go runStartupMaintenance(ctx, db, baseLogger)
+	// 启动时后台迁移历史 data/images 缓存图：海报/背景/季海报/ClearLogo 写入媒体目录
+	// 与 Emby 共用，单集剧照改为按需下载的 TMDB 链接，迁移成功后清理无引用旧缓存。
+	go func() {
+		if err := scraper.MigrateLegacyImages(ctx); err != nil {
+			baseLogger.Warn("migrate legacy images failed", "err", err)
+		}
+	}()
 
 	// handler 在 monitor 之后创建，用指针让 onIngest 回调能拿到 prober。
 	var apiHandler *api.Handler

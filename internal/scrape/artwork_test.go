@@ -5,12 +5,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"lime/internal/config"
+	"lime/internal/mediaimage"
 	"lime/internal/store"
 )
 
@@ -35,6 +37,7 @@ func TestRefreshMissingArtworkFillsAndMarksNoSource(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		setupMediaLibrary(t, db, dir, id)
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -74,8 +77,17 @@ func TestRefreshMissingArtworkFillsAndMarksNoSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if it.ImagePath == "" || it.BackdropPath == "" {
-		t.Fatalf("m1 art not filled: %+v", it)
+	if !mediaimage.IsMedia(it.ImagePath) || !mediaimage.IsMedia(it.BackdropPath) {
+		t.Fatalf("m1 art should be in media dir: %+v", it)
+	}
+	if filepath.Base(mediaimage.FullPath(it.ImagePath)) != "poster.jpg" ||
+		filepath.Base(mediaimage.FullPath(it.BackdropPath)) != "fanart.jpg" {
+		t.Fatalf("m1 art names should match emby: %+v", it)
+	}
+	for _, rel := range []string{it.ImagePath, it.BackdropPath} {
+		if data, err := os.ReadFile(mediaimage.FullPath(rel)); err != nil || string(data) != "IMG" {
+			t.Fatalf("m1 art file %q = %q, err=%v", rel, data, err)
+		}
 	}
 
 	noSource, err = s.refreshMissingArtwork(context.Background(), store.MissingArtworkItem{

@@ -178,6 +178,10 @@ func (s *Scraper) refreshMissingArtwork(ctx context.Context, it store.MissingArt
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	item, err := s.db.GetItem(it.ID)
+	if err != nil {
+		return false, err
+	}
 	noSource := false
 
 	if it.BackdropPath == "" {
@@ -210,13 +214,13 @@ func (s *Scraper) refreshMissingArtwork(ctx context.Context, it store.MissingArt
 			_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
 			noSource = true
 		} else {
-			rel, err := s.tmdb().DownloadImage(ctx, path, s.BackdropSize(), s.cfg.DataDir)
-			if err != nil {
-				_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
-				return noSource, err
+			rel := s.downloadMediaImage(ctx, item, "backdrop", path, s.BackdropSize(), "")
+			if rel == "" {
+				_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, "背景图写入失败")
+				return noSource, errors.New("download backdrop failed")
 			}
 			_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
-			if rel != "" && rel != it.BackdropPath {
+			if rel != it.BackdropPath {
 				if err := s.db.ReplaceBackdrop(it.ID, it.BackdropPath, rel); err != nil {
 					return noSource, err
 				}
@@ -247,13 +251,13 @@ func (s *Scraper) refreshMissingArtwork(ctx context.Context, it store.MissingArt
 			_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
 			noSource = true
 		} else {
-			rel, err := s.tmdb().DownloadImage(ctx, path, s.PosterSize(), s.cfg.DataDir)
-			if err != nil {
-				_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, err.Error())
-				return noSource, err
+			rel := s.downloadMediaImage(ctx, item, "poster", path, s.PosterSize(), "")
+			if rel == "" {
+				_ = s.db.RecordScrapeFailure(it.ID, store.FailurePoster, "海报写入失败")
+				return noSource, errors.New("download poster failed")
 			}
 			_ = s.db.ClearScrapeFailure(it.ID, store.FailurePoster)
-			if rel != "" && rel != it.ImagePath {
+			if rel != it.ImagePath {
 				if err := s.db.SetPoster(it.ID, rel); err != nil {
 					return noSource, err
 				}

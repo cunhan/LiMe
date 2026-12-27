@@ -5,11 +5,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"lime/internal/mediaimage"
 	"lime/internal/nightly"
 	"lime/internal/store"
 	"lime/internal/tmdb"
@@ -190,25 +190,33 @@ func (s *Scraper) refreshBackdrop(ctx context.Context, it store.BackdropItem) er
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
 		return nil
 	}
-	rel, err := s.tmdb().DownloadImage(ctx, path, s.BackdropSize(), s.cfg.DataDir)
+	item, err := s.db.GetItem(it.ID)
 	if err != nil {
-		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, err.Error())
 		return err
 	}
+	rel := s.downloadMediaImage(ctx, item, "backdrop", path, s.BackdropSize(), "")
+	if rel == "" {
+		_ = s.db.RecordScrapeFailure(it.ID, store.FailureBackdrop, "背景图写入失败")
+		return errors.New("download backdrop failed")
+	}
 	_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
-	if rel == "" || rel == it.BackdropPath {
+	if rel == it.BackdropPath {
 		return nil
 	}
 	if err := s.db.ReplaceBackdrop(it.ID, it.BackdropPath, rel); err != nil {
 		return err
 	}
-	s.removeOldBackdrop(it.BackdropPath)
+	s.removeOldBackdrop(it.BackdropPath, rel)
 	return nil
 }
 
-// removeOldBackdrop 删掉已经没有任何条目引用的旧图。路径只允许 images/ 下的相对路径。
-func (s *Scraper) removeOldBackdrop(rel string) {
-	if !strings.HasPrefix(rel, "images/") || strings.Contains(rel, "..") {
+// removeOldBackdrop 删掉已经没有任何条目引用的旧图，支持媒体目录与历史缓存。
+func (s *Scraper) removeOldBackdrop(rel, current string) {
+	if mediaimage.IsMedia(rel) {
+		s.removeOldMediaImage(rel, current, s.db.CountBackdropRefs)
+		return
+	}
+	if !mediaimage.IsLegacyCache(rel) {
 		return
 	}
 	n, err := s.db.CountBackdropRefs(rel)
