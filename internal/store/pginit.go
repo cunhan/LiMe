@@ -21,6 +21,9 @@ $$`,
 		// SQLite 的 users.name 列带 COLLATE NOCASE 唯一约束，迁移时去掉了
 		// COLLATE，这里用表达式唯一索引补回「大小写不敏感重名」约束。
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_name_lower ON users (LOWER(name))`,
+		// 路径前缀范围查询必须按字节序；en_US.utf8 等非 C 排序规则会忽略 "/"，
+		// 使 "/a/b/c" < "/a/b0" 为假，导致扫描清理误判整库片源越界。
+		`CREATE INDEX IF NOT EXISTS idx_media_sources_strm_c ON media_sources (strm_path COLLATE "C")`,
 	}
 	for _, s := range stmts {
 		if _, err := d.Exec(s); err != nil {

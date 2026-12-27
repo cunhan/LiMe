@@ -16,6 +16,7 @@
 - PostgreSQL 下 `/web/api/backup` 提前返回明确的不支持提示（`pg_dump`），不再创建空目录并记为 500。
 - Cloudflare Tunnel 等公网反代下无法起播：当上游 302 目标是内网 PanSave 地址时，改由 LiMe 服务端按客户端 UA 中转取流，避免把内网地址暴露给客户端；并跳过预解析 CDN 直链（115 直链与 UA 绑定，UA 不一致会 403）。局域网直连仍保持 302 直连。
 - 媒体目录里的本地 ClearLogo（`clearlogo.png` 等）未被读取：扫描器此前只把它当作元数据变更信号，现在解析 NFO `<thumb aspect="clearlogo">` / `<clearlogo>` 及常见本地命名，写入 `logo_path`（`local:` 前缀），透明 PNG 原样提供给 `/Items/{id}/Images/Logo`；重扫与 TMDB 刮削不再覆盖本地标题图。
+- PostgreSQL 库使用 `en_US.utf8` 等非 C 排序规则时，扫描收尾的越界清理把全部片源误判为越界并卡死在整库 DELETE：`prefix` 把末尾 `/` 递增成 `0` 的范围上界在忽略标点的排序规则下失效；现在路径前缀比较统一加 `COLLATE "C"` 并补 `idx_media_sources_strm_c` 索引，同时新增真实 PG 排序规则回归测试。
 
 ## [v1.23.40] - 2026-12-26
 

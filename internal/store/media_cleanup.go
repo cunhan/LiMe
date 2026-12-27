@@ -99,6 +99,18 @@ WHERE i.library_id = ?`, libraryID).Scan(&n)
 	return n, err
 }
 
+// pathRangeCollate 返回前缀范围比较需要的排序规则后缀。
+// SQLite 按字节序比较；PostgreSQL 若库使用 en_US.utf8 等语言排序规则，
+// 标点（如 "/"）在主键比较里被忽略，"/a/b/c" < "/a/b0" 会变成 false，
+// 导致「把 "/" 递增成 "0" 得多上界」失效，所有路径都被误判为越界。
+// 统一用 COLLATE "C" 强制按字节序比较，SQLite 则保持默认。
+func (d *DB) pathRangeCollate() string {
+	if d != nil && d.IsPostgres() {
+		return ` COLLATE "C"`
+	}
+	return ""
+}
+
 // SourcePathsUnder 返回 strm_path 位于 prefix 目录下的片源路径。
 // Linux 上用索引范围查询；Windows 测试路径是反斜杠，退回字符串匹配。
 func (d *DB) SourcePathsUnder(prefix string) ([]string, error) {
@@ -112,11 +124,12 @@ func (d *DB) SourcePathsUnder(prefix string) ([]string, error) {
 SELECT strm_path FROM media_sources
 WHERE instr(replace(strm_path, '\', '/'), ?) = 1`, prefix)
 	} else {
-		// 前缀以 "/" 结尾，把 "/" 递增成 "0" 得到范围上界，能走 idx_media_sources_strm。
+		// 前缀以 "/" 结尾，把 "/" 递增成 "0" 得到范围上界，能走 idx_media_sources_strm_c。
 		upper := prefix[:len(prefix)-1] + "0"
+		collate := d.pathRangeCollate()
 		rows, err = d.Query(`
 SELECT strm_path FROM media_sources
-WHERE strm_path >= ? AND strm_path < ?`, prefix, upper)
+WHERE strm_path`+collate+` >= ? AND strm_path`+collate+` < ?`, prefix, upper)
 	}
 	if err != nil {
 		return nil, err
@@ -137,11 +150,12 @@ WHERE strm_path >= ? AND strm_path < ?`, prefix, upper)
 // pathsWithinSQL 生成「strm_path 位于 roots 任一目录内」的 SQL 条件。
 // roots 为空时返回空串。Linux 用索引范围查询；Windows 测试路径是反斜杠，
 // 退回 replace/instr 匹配，和 SourcePathsUnder 保持一致。
-func pathsWithinSQL(roots []string) (string, []any) {
+func (d *DB) pathsWithinSQL(roots []string) (string, []any) {
 	roots = normalizePaths(roots)
 	if len(roots) == 0 {
 		return "", nil
 	}
+	collate := d.pathRangeCollate()
 	var parts []string
 	var args []any
 	for _, root := range roots {
@@ -151,9 +165,9 @@ func pathsWithinSQL(roots []string) (string, []any) {
 			args = append(args, prefix)
 			continue
 		}
-		// 前缀以 "/" 结尾，把 "/" 递增成 "0" 得到范围上界，能走 idx_media_sources_strm。
+		// 前缀以 "/" 结尾，把 "/" 递增成 "0" 得到范围上界，能走 idx_media_sources_strm_c。
 		upper := prefix[:len(prefix)-1] + "0"
-		parts = append(parts, `(strm_path >= ? AND strm_path < ?)`)
+		parts = append(parts, `(strm_path`+collate+` >= ? AND strm_path`+collate+` < ?)`)
 		args = append(args, prefix, upper)
 	}
 	return "(" + strings.Join(parts, " OR ") + ")", args
@@ -174,7 +188,7 @@ type PruneResult struct {
 // 没有片源的空壳，避免误伤。只动 libraryID 这个库，跨库不受影响。
 func (d *DB) PruneItemsOutsidePaths(libraryID string, roots []string) (PruneResult, error) {
 	var res PruneResult
-	inside, insideArgs := pathsWithinSQL(roots)
+	inside, insideArgs := d.pathsWithinSQL(roots)
 	if inside == "" {
 		return res, nil
 	}

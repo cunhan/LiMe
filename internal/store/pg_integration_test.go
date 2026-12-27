@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -230,4 +231,39 @@ func TestPostgresIntegration(t *testing.T) {
 		t.Errorf("postgres DeleteItem: %v", err)
 	}
 	t.Log("postgres write path (upsert/search/person trigger/delete) ok")
+}
+
+// TestPostgresPathPrefixCollation 验证在 en_US.utf8 等非 C 排序规则的库上，
+// 路径前缀范围比较仍能正确判定「子目录在根路径内」（扫描清理的越界判断）。
+func TestPostgresPathPrefixCollation(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("LIME_TEST_POSTGRES_DSN"))
+	if dsn == "" {
+		t.Skip("set LIME_TEST_POSTGRES_DSN to run PostgreSQL collation test")
+	}
+	db, err := OpenPostgres(dsn)
+	if err != nil {
+		t.Fatalf("connect postgres: %v", err)
+	}
+	defer db.Close()
+	var collate string
+	if err := db.QueryRow(`SELECT datcollate FROM pg_database WHERE datname = current_database()`).Scan(&collate); err != nil {
+		t.Fatalf("query collation: %v", err)
+	}
+	t.Logf("database collation = %s, pathRangeCollate = %q", collate, db.pathRangeCollate())
+	insideSQL, args := db.pathsWithinSQL([]string{"/my-strm/Anime_emby", "/my-strm/热播电视剧/日漫"})
+	check := func(path string, want bool) {
+		t.Helper()
+		q := `SELECT ` + insideSQL + ` FROM (SELECT $` + strconv.Itoa(len(args)+1) + `::text AS strm_path) t`
+		qargs := append(append([]any{}, args...), path)
+		var got bool
+		if err := db.QueryRow(q, qargs...).Scan(&got); err != nil {
+			t.Fatalf("evaluate pathsWithinSQL(%q): %v", path, err)
+		}
+		if got != want {
+			t.Fatalf("path %q judged inside=%v, want %v (collation %s)", path, got, want, collate)
+		}
+	}
+	check("/my-strm/Anime_emby/abc.strm", true)
+	check("/my-strm/热播电视剧/日漫/x/y.strm", true)
+	check("/my-strm/其他/a.strm", false)
 }
