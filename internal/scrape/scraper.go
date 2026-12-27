@@ -1599,15 +1599,20 @@ func (s *Scraper) scrapeMovie(ctx context.Context, it *store.Item) error {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
 		_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
 	}
-	logo, logoChecked := s.downloadLogo(ctx, m.Images.Logos, it.ID)
-	if logoChecked {
-		_ = s.db.UpdateItemLogo(it.ID, logo)
+	if !strings.HasPrefix(it.LogoPath, "local:") {
+		logo, logoChecked := s.downloadLogo(ctx, m.Images.Logos, it.ID)
+		if logoChecked {
+			_ = s.db.UpdateItemLogo(it.ID, logo)
+		}
 	}
 	return nil
 }
 
 // scrapeLogoOnly 给已刮过的老条目补 logo：只拉图片列表，不重复取 credits。
 func (s *Scraper) scrapeLogoOnly(ctx context.Context, it *store.Item) error {
+	if strings.HasPrefix(it.LogoPath, "local:") {
+		return nil
+	}
 	var (
 		logos []tmdb.Image
 		err   error
@@ -1670,9 +1675,11 @@ func (s *Scraper) scrapeSeries(ctx context.Context, it *store.Item) error {
 		_ = s.db.ClearScrapeFailure(it.ID, store.FailureBackdrop)
 		_ = s.db.SetItemImage(it.ID, "Backdrop", backdrop)
 	}
-	logo, logoChecked := s.downloadLogo(ctx, tv.Images.Logos, it.ID)
-	if logoChecked {
-		_ = s.db.UpdateItemLogo(it.ID, logo)
+	if !strings.HasPrefix(it.LogoPath, "local:") {
+		logo, logoChecked := s.downloadLogo(ctx, tv.Images.Logos, it.ID)
+		if logoChecked {
+			_ = s.db.UpdateItemLogo(it.ID, logo)
+		}
 	}
 	return nil
 }

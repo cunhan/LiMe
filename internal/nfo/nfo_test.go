@@ -266,3 +266,47 @@ func TestParseMovieCollectionSet(t *testing.T) {
 		}
 	}
 }
+
+// <thumb aspect="clearlogo"> 与 <clearlogo> 都要能解析；NFO 指向外链时
+// 回退到本地 clearlogo.png，季海报 thumb 不能误当标题图。
+func TestClearLogoFile(t *testing.T) {
+	dir := t.TempDir()
+	m, err := Parse([]byte(`<tvshow><title>T</title>
+		<thumb aspect="poster">https://image.tmdb.org/t/p/original/p.jpg</thumb>
+		<thumb aspect="clearlogo">https://assets.fanart.tv/fanart/x.png</thumb>
+		<thumb aspect="poster" season="1">https://image.tmdb.org/t/p/original/s1.jpg</thumb>
+	</tvshow>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ClearLogo != "https://assets.fanart.tv/fanart/x.png" {
+		t.Fatalf("clearlogo = %q", m.ClearLogo)
+	}
+	logo := filepath.Join(dir, "clearlogo.png")
+	if err := os.WriteFile(logo, []byte("PNG"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.ClearLogoFile(dir, "tvshow"); got != logo {
+		t.Fatalf("ClearLogoFile = %q, want %q", got, logo)
+	}
+
+	custom := filepath.Join(dir, "my-logo.png")
+	if err := os.WriteFile(custom, []byte("PNG"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m2, err := Parse([]byte(`<movie><clearlogo>my-logo.png</clearlogo></movie>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m2.ClearLogoFile(dir, "X"); got != custom {
+		t.Fatalf("local nfo clearlogo = %q, want %q", got, custom)
+	}
+
+	m3, err := Parse([]byte(`<tvshow><thumb aspect="poster" season="1">s1.jpg</thumb></tvshow>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m3.ClearLogo != "" {
+		t.Fatalf("season poster treated as clearlogo: %q", m3.ClearLogo)
+	}
+}

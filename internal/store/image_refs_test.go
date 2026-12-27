@@ -77,3 +77,72 @@ func TestClearImageRefs(t *testing.T) {
 		t.Fatalf("second cleared = %d, want 0", cleared)
 	}
 }
+
+// 本地 clearlogo 优先：重扫不能把刮削/上传的 logo 清空，也不能被 TMDB 覆盖；
+// local: 图被删后指向本次扫描目录的旧路径要清掉。
+func TestUpsertPreservesLocalLogo(t *testing.T) {
+	db := newTestDB(t)
+	lib, err := db.UpsertLibrary("电影", "/strm", "movies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const dir = "/strm/作品"
+	base := &Item{
+		ID: "m-logo", LibraryID: lib.ID, ParentID: lib.ID,
+		Type: TypeMovie, Name: "作品", SortName: "作品",
+		ScanDir: dir,
+	}
+	withLogo := func(logo string) *Item {
+		it := *base
+		it.LogoPath = logo
+		return &it
+	}
+	if err := db.UpsertItem(withLogo("local:" + dir + "/clearlogo.png")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := db.GetItem("m-logo")
+	if got.LogoPath != "local:"+dir+"/clearlogo.png" {
+		t.Fatalf("local logo = %q", got.LogoPath)
+	}
+	// TMDB 刮削不能覆盖本地图。
+	if err := db.UpdateItemLogo("m-logo", "images/tmdb.png"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateItemMetadata("m-logo", MetadataUpdate{LogoPath: "images/tmdb.png"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = db.GetItem("m-logo")
+	if got.LogoPath != "local:"+dir+"/clearlogo.png" {
+		t.Fatalf("tmdb overwrote local logo: %q", got.LogoPath)
+	}
+	// 本地图仍在（重扫又读到了）时写入同一个 local: 路径。
+	if err := db.UpsertItem(withLogo("local:" + dir + "/clearlogo.png")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = db.GetItem("m-logo")
+	if got.LogoPath != "local:"+dir+"/clearlogo.png" {
+		t.Fatalf("local logo lost on rescan: %q", got.LogoPath)
+	}
+	// 刮削/手动上传的 logo 在空图重扫时不能被清空。
+	if err := db.SetItemImage("m-logo", "Logo", "images/tmdb.png"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(withLogo("")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = db.GetItem("m-logo")
+	if got.LogoPath != "images/tmdb.png" {
+		t.Fatalf("tmdb logo lost on rescan: %q", got.LogoPath)
+	}
+	// 本地图被删：ScanDir 命中且重扫未读到新图时清空旧的 local: 路径。
+	if err := db.SetItemImage("m-logo", "Logo", "local:"+dir+"/clearlogo.png"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(withLogo("")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = db.GetItem("m-logo")
+	if got.LogoPath != "" {
+		t.Fatalf("deleted local logo not cleared: %q", got.LogoPath)
+	}
+}

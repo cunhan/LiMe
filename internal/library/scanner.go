@@ -140,8 +140,9 @@ type Scanner struct {
 }
 
 type seriesArtCache struct {
-	poster   string
-	backdrop string
+	poster    string
+	backdrop  string
+	clearlogo string
 }
 
 // Status 是给运维面板看的扫描状态快照。
@@ -383,16 +384,18 @@ type entry struct {
 	Meta    strm.Metadata
 
 	// 本地元数据（同目录 .nfo）与本地图片绝对路径
-	Local    *nfo.Metadata
-	Poster   string
-	Backdrop string
-	Show     *nfo.Metadata // 剧集根目录的 tvshow.nfo
+	Local     *nfo.Metadata
+	Poster    string
+	Backdrop  string
+	ClearLogo string
+	Show      *nfo.Metadata // 剧集根目录的 tvshow.nfo
 	// SeriesMeta 是剧集条目（而非单集）的归并信息：TMDB ID / 剧名 / 首播年份。
 	// 单集的 .nfo 与文件名年份只代表那一集，不能拿来拆剧。
 	SeriesMeta strm.Metadata
-	// 剧集根目录的本地海报/背景图；单集目录里通常没有剧集图。
-	SeriesPoster   string
-	SeriesBackdrop string
+	// 剧集根目录的本地海报/背景图/透明标题图；单集目录里通常没有剧集图。
+	SeriesPoster    string
+	SeriesBackdrop  string
+	SeriesClearLogo string
 	// 季目录的 season.nfo 与本地季海报；决定「第 N 季」的显示名和图片。
 	SeasonMeta   *nfo.Metadata
 	SeasonPoster string
@@ -1557,7 +1560,7 @@ func (s *Scanner) parseEntry(f fileRef, libKind string) (entry, error) {
 		meta.Episode = 0
 	}
 	var show *nfo.Metadata
-	var seriesPoster, seriesBackdrop string
+	var seriesPoster, seriesBackdrop, seriesClearLogo string
 	var seasonMeta *nfo.Metadata
 	var seasonPoster string
 	if meta.IsEpisode {
@@ -1567,7 +1570,7 @@ func (s *Scanner) parseEntry(f fileRef, libKind string) (entry, error) {
 			// 按剧集根目录去重，一季几百集只记一次。
 			s.noteFailure(classifyNFOErr(showErr), seriesRootDir(dir), showErr)
 		}
-		seriesPoster, seriesBackdrop = s.loadSeriesArt(seriesRootDir(dir), show)
+		seriesPoster, seriesBackdrop, seriesClearLogo = s.loadSeriesArt(seriesRootDir(dir), show)
 		// 季目录的 season.nfo 决定「第 N 季」的显示名、简介与首播日期；
 		// 本地季海报优先于客户端/刮削拿到的图。
 		seasonMeta = s.loadSeasonNFO(dir, meta.Season)
@@ -1590,25 +1593,28 @@ func (s *Scanner) parseEntry(f fileRef, libKind string) (entry, error) {
 	// 图片不依赖 NFO：有些目录只有 poster.jpg/fanart.jpg，或者 NFO 叫别的名字。
 	poster := local.PosterFile(dir, stem)
 	backdrop := local.BackdropFile(dir, stem)
+	clearlogo := local.ClearLogoFile(dir, stem)
 
 	return entry{
-		Path:           f.Path,
-		RelPath:        f.RelPath,
-		Mtime:          f.Mtime,
-		Size:           f.Size,
-		CTime:          f.CTime,
-		Info:           info,
-		Meta:           meta,
-		SeriesMeta:     seriesMetaFor(meta, pathMeta, pathTitled, show),
-		Local:          local,
-		Poster:         poster,
-		Backdrop:       backdrop,
-		Show:           show,
-		SeriesPoster:   seriesPoster,
-		SeriesBackdrop: seriesBackdrop,
-		SeasonMeta:     seasonMeta,
-		SeasonPoster:   seasonPoster,
-		MetaSig:        f.MetaSig,
+		Path:            f.Path,
+		RelPath:         f.RelPath,
+		Mtime:           f.Mtime,
+		Size:            f.Size,
+		CTime:           f.CTime,
+		Info:            info,
+		Meta:            meta,
+		SeriesMeta:      seriesMetaFor(meta, pathMeta, pathTitled, show),
+		Local:           local,
+		Poster:          poster,
+		Backdrop:        backdrop,
+		ClearLogo:       clearlogo,
+		Show:            show,
+		SeriesPoster:    seriesPoster,
+		SeriesBackdrop:  seriesBackdrop,
+		SeriesClearLogo: seriesClearLogo,
+		SeasonMeta:      seasonMeta,
+		SeasonPoster:    seasonPoster,
+		MetaSig:         f.MetaSig,
 	}, nil
 }
 
@@ -1789,8 +1795,8 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 		}
 		// 剧集图片在剧集根目录；只清根目录下失效的 local: 图片。
 		series.ScanDir = filepath.ToSlash(seriesRootDir(filepath.Dir(e.Path)))
-		applySeriesLocalMeta(series, e.Show, e.SeriesPoster, e.SeriesBackdrop)
-		hasSeriesLocal := e.Show != nil || e.SeriesPoster != "" || e.SeriesBackdrop != ""
+		applySeriesLocalMeta(series, e.Show, e.SeriesPoster, e.SeriesBackdrop, e.SeriesClearLogo)
+		hasSeriesLocal := e.Show != nil || e.SeriesPoster != "" || e.SeriesBackdrop != "" || e.SeriesClearLogo != ""
 		needSeries := cache == nil || !cache.series[seriesID] ||
 			(hasSeriesLocal && !cache.local[seriesID])
 		if needSeries {
@@ -1845,7 +1851,7 @@ func (s *Scanner) apply(w applier, lib *store.Library, e entry, cache *applyCach
 			}
 			// 本地 season.nfo / 本地季海报是权威来源：覆盖默认的「第 N 季」。
 			season.ScanDir = filepath.ToSlash(seriesRootDir(filepath.Dir(e.Path)))
-			applySeasonLocalMeta(season, e.SeasonMeta, e.SeasonPoster)
+			applySeasonLocalMeta(season, e.SeasonMeta, e.SeasonPoster, e.SeriesClearLogo)
 			if err := w.UpsertItem(season); err != nil {
 				return "", err
 			}
@@ -1967,6 +1973,9 @@ func applyLocalMeta(item *store.Item, e entry) {
 	if e.Backdrop != "" {
 		item.BackdropPath = "local:" + filepath.ToSlash(e.Backdrop)
 	}
+	if e.ClearLogo != "" {
+		item.LogoPath = "local:" + filepath.ToSlash(e.ClearLogo)
+	}
 
 	m := e.Local
 	if m == nil {
@@ -2004,13 +2013,16 @@ func applyLocalMeta(item *store.Item, e entry) {
 
 // applySeriesLocalMeta 把剧集根目录 tvshow.nfo 的元数据写到 Series 条目。
 // 单集自己的 NFO 只属于那一集；演员、简介、类型这些是剧级的。
-func applySeriesLocalMeta(item *store.Item, m *nfo.Metadata, poster, backdrop string) {
+func applySeriesLocalMeta(item *store.Item, m *nfo.Metadata, poster, backdrop, clearlogo string) {
 	// 本地图片优先，即使没有 tvshow.nfo 也要挂上 folder.jpg/poster.jpg。
 	if poster != "" {
 		item.ImagePath = "local:" + filepath.ToSlash(poster)
 	}
 	if backdrop != "" {
 		item.BackdropPath = "local:" + filepath.ToSlash(backdrop)
+	}
+	if clearlogo != "" {
+		item.LogoPath = "local:" + filepath.ToSlash(clearlogo)
 	}
 	if m == nil {
 		return
@@ -2053,9 +2065,12 @@ func applySeriesLocalMeta(item *store.Item, m *nfo.Metadata, poster, backdrop st
 // applySeasonLocalMeta 把季目录 season.nfo 的元数据与本地季海报写到 Season 条目。
 // 默认的「第 N 季」只是占位名：season.nfo 里 <title> 有名字时以它为准，
 // 简介、首播日期、归并年份也从 NFO 补齐；本地元数据视为权威来源并打上 scraped_at。
-func applySeasonLocalMeta(item *store.Item, m *nfo.Metadata, poster string) {
+func applySeasonLocalMeta(item *store.Item, m *nfo.Metadata, poster, clearlogo string) {
 	if poster != "" {
 		item.ImagePath = "local:" + filepath.ToSlash(poster)
+	}
+	if clearlogo != "" {
+		item.LogoPath = "local:" + filepath.ToSlash(clearlogo)
 	}
 	if m == nil {
 		return

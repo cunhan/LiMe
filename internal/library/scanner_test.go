@@ -1653,3 +1653,35 @@ func TestScanMoviesLibraryBoxSetsFromNFO(t *testing.T) {
 		t.Fatalf("after moving A set: %+v", sets)
 	}
 }
+
+func TestApplyLocalClearLogo(t *testing.T) {
+	dir := t.TempDir()
+	logo := filepath.Join(dir, "clearlogo.png")
+	if err := os.WriteFile(logo, []byte("PNG"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := "local:" + filepath.ToSlash(logo)
+
+	movie := &store.Item{}
+	applyLocalMeta(movie, entry{ClearLogo: logo})
+	if movie.LogoPath != want {
+		t.Fatalf("movie logo = %q, want %q", movie.LogoPath, want)
+	}
+	series := &store.Item{}
+	applySeriesLocalMeta(series, nil, "", "", logo)
+	if series.LogoPath != want {
+		t.Fatalf("series logo = %q, want %q", series.LogoPath, want)
+	}
+	season := &store.Item{}
+	applySeasonLocalMeta(season, nil, "", logo)
+	if season.LogoPath != want {
+		t.Fatalf("season logo = %q, want %q", season.LogoPath, want)
+	}
+	// 没有本地 clearlogo 时不能抹掉已有 logo。
+	existing := &store.Item{LogoPath: "images/tmdb.png"}
+	applyLocalMeta(existing, entry{})
+	applySeriesLocalMeta(existing, nil, "", "", "")
+	if existing.LogoPath != "images/tmdb.png" {
+		t.Fatalf("existing logo cleared: %q", existing.LogoPath)
+	}
+}

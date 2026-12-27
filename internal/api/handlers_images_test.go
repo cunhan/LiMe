@@ -50,6 +50,40 @@ func TestItemLogoImage(t *testing.T) {
 	}
 }
 
+// 本地 clearlogo.png（local: 前缀）也要原样返回，并保留透明通道。
+func TestItemLocalLogoImage(t *testing.T) {
+	root := t.TempDir()
+	env := newTestEnvWithConfig(t, func(c *config.Config) {
+		c.LibraryRoots = []string{root}
+	})
+	lib, err := env.db.UpsertLibrary("本地", root, "tvshows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logo := filepath.Join(root, "剧集", "clearlogo.png")
+	if err := os.MkdirAll(filepath.Dir(logo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logo, []byte("LOCALPNGLOGO"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.UpsertItem(&store.Item{
+		ID: "s-local", LibraryID: lib.ID, Type: store.TypeSeries, Name: "剧集",
+		LogoPath: "local:" + filepath.ToSlash(logo),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	env.handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet,
+		"/Items/s-local/Images/Logo?maxWidth=100", nil))
+	if rr.Code != http.StatusOK || rr.Body.String() != "LOCALPNGLOGO" {
+		t.Fatalf("local logo: status=%d body=%q", rr.Code, rr.Body.String())
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("local logo content-type = %q, want image/png", ct)
+	}
+}
+
 // 本地海报（local: 前缀）应直接从媒体目录读取，不需要复制到 data/images。
 func TestItemLocalImage(t *testing.T) {
 	root := t.TempDir()

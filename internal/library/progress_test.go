@@ -137,17 +137,17 @@ func TestScanLocalMetaCache(t *testing.T) {
 	if err := os.WriteFile(poster, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := sc.loadSeriesArt(series, nil); p != poster {
+	if p, _, _ := sc.loadSeriesArt(series, nil); p != poster {
 		t.Fatalf("series poster = %q, want %q", p, poster)
 	}
 	if err := os.Remove(poster); err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := sc.loadSeriesArt(series, nil); p != poster {
+	if p, _, _ := sc.loadSeriesArt(series, nil); p != poster {
 		t.Fatalf("cached poster = %q, want %q", p, poster)
 	}
 	sc.resetMetaCaches()
-	if p, _ := sc.loadSeriesArt(series, nil); p != "" {
+	if p, _, _ := sc.loadSeriesArt(series, nil); p != "" {
 		t.Fatalf("poster after reset and removal = %q, want empty", p)
 	}
 }

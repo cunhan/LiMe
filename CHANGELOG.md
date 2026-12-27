@@ -15,6 +15,7 @@
 - `PurgeOrphanScrapeFailures` 与 `BackfillPinyin` 的存在性查询改扫布尔值，兼容 PostgreSQL `EXISTS` 返回类型。
 - PostgreSQL 下 `/web/api/backup` 提前返回明确的不支持提示（`pg_dump`），不再创建空目录并记为 500。
 - Cloudflare Tunnel 等公网反代下无法起播：当上游 302 目标是内网 PanSave 地址时，改由 LiMe 服务端按客户端 UA 中转取流，避免把内网地址暴露给客户端；并跳过预解析 CDN 直链（115 直链与 UA 绑定，UA 不一致会 403）。局域网直连仍保持 302 直连。
+- 媒体目录里的本地 ClearLogo（`clearlogo.png` 等）未被读取：扫描器此前只把它当作元数据变更信号，现在解析 NFO `<thumb aspect="clearlogo">` / `<clearlogo>` 及常见本地命名，写入 `logo_path`（`local:` 前缀），透明 PNG 原样提供给 `/Items/{id}/Images/Logo`；重扫与 TMDB 刮削不再覆盖本地标题图。
 
 ## [v1.23.40] - 2026-12-26
 

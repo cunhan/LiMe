@@ -127,19 +127,20 @@ func (s *Scanner) loadSeasonPoster(dir string, season int, m *nfo.Metadata) stri
 	return poster
 }
 
-// loadSeriesArt 返回剧集根目录的海报/背景图，按根目录缓存。
+// loadSeriesArt 返回剧集根目录的海报/背景图/透明标题图，按根目录缓存。
 // 一季几百集时把每集十几次 stat 降到每剧一次。
-func (s *Scanner) loadSeriesArt(root string, show *nfo.Metadata) (poster, backdrop string) {
+func (s *Scanner) loadSeriesArt(root string, show *nfo.Metadata) (poster, backdrop, clearlogo string) {
 	s.metaMu.Lock()
 	s.ensureMetaCachesLocked()
 	if v, ok := s.seriesArt[root]; ok {
 		s.metaMu.Unlock()
-		return v.poster, v.backdrop
+		return v.poster, v.backdrop, v.clearlogo
 	}
 	s.metaMu.Unlock()
 
 	poster = show.PosterFile(root, "tvshow")
 	backdrop = show.BackdropFile(root, "tvshow")
+	clearlogo = show.ClearLogoFile(root, "tvshow")
 	// tvshow.nfo 声明了但实际不存在的图片，按剧集根目录记一次。
 	// 这是「有 NFO 却没海报」最常见的静默原因。
 	for _, name := range show.MissingImages(root) {
@@ -149,7 +150,7 @@ func (s *Scanner) loadSeriesArt(root string, show *nfo.Metadata) (poster, backdr
 
 	s.metaMu.Lock()
 	s.ensureMetaCachesLocked()
-	s.seriesArt[root] = seriesArtCache{poster: poster, backdrop: backdrop}
+	s.seriesArt[root] = seriesArtCache{poster: poster, backdrop: backdrop, clearlogo: clearlogo}
 	s.metaMu.Unlock()
-	return poster, backdrop
+	return poster, backdrop, clearlogo
 }

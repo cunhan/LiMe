@@ -163,6 +163,14 @@ ON CONFLICT(id) DO UPDATE SET
                          AND ? <> '' AND instr(substr(items.backdrop_path, 7), ? || '/') = 1
                       THEN ''
                     ELSE items.backdrop_path END,
+  -- 本地 clearlogo 优先；重扫不带本地图时保留刮削/手动上传的 logo，
+  -- 只有指向本次扫描目录的 local: 图被删了才清空。
+  logo_path = CASE
+                WHEN excluded.logo_path <> '' THEN excluded.logo_path
+                WHEN items.logo_path LIKE 'local:%'
+                     AND ? <> '' AND instr(substr(items.logo_path, 7), ? || '/') = 1
+                  THEN ''
+                ELSE items.logo_path END,
   genres = CASE WHEN excluded.genres <> '' THEN excluded.genres ELSE items.genres END,
   people = CASE WHEN excluded.people <> '' THEN excluded.people ELSE items.people END,
   scraped_at = MAX(excluded.scraped_at, items.scraped_at),
@@ -172,7 +180,7 @@ ON CONFLICT(id) DO UPDATE SET
 		it.ProductionYear, it.IndexNumber, it.ParentIndexNumber, it.SeriesID, it.SeasonID, it.TmdbID,
 		it.SeriesStatus, it.RunTimeTicks, it.OfficialRating, it.CommunityRating, it.PremiereDate, it.ImagePath,
 		it.BackdropPath, it.LogoPath, it.Genres, it.People, it.ScrapedAt, it.CreatedAt.Unix(), now,
-		it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir,
+		it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir,
 	)
 	return err
 }
@@ -241,7 +249,7 @@ UPDATE items SET
   run_time_ticks   = CASE WHEN ? > 0 THEN ? ELSE run_time_ticks END,
   image_path       = CASE WHEN ? <> '' THEN ? ELSE image_path END,
   backdrop_path    = CASE WHEN ? <> '' THEN ? ELSE backdrop_path END,
-  logo_path        = CASE WHEN ? <> '' THEN ? ELSE logo_path END,
+  logo_path        = CASE WHEN ? <> '' AND logo_path NOT LIKE 'local:%' THEN ? ELSE logo_path END,
   logo_checked     = CASE WHEN ? THEN 1 ELSE logo_checked END,
   genres_checked_at  = CASE WHEN ? THEN ? ELSE genres_checked_at END,
   rating_checked_at  = CASE WHEN ? THEN ? ELSE rating_checked_at END,
@@ -387,6 +395,7 @@ func (d *DB) ItemsMissingLogo(typ string) ([]*Item, error) {
 	rows, err := d.Query(`
 SELECT `+itemColumns+` FROM items
 WHERE type = ? AND tmdb_id <> '' AND scraped_at > 0 AND logo_checked = 0
+  AND logo_path NOT LIKE 'local:%'
 ORDER BY sort_name`, typ)
 	if err != nil {
 		return nil, err
@@ -396,7 +405,8 @@ ORDER BY sort_name`, typ)
 
 // UpdateItemLogo 写回 logo 路径并标记已尝试；logoPath 为空表示 TMDB 没有 logo。
 func (d *DB) UpdateItemLogo(id, logoPath string) error {
-	_, err := d.Exec(`UPDATE items SET logo_path = ?, logo_checked = 1 WHERE id = ?`, logoPath, id)
+	_, err := d.Exec(`UPDATE items SET logo_path = ?, logo_checked = 1
+		WHERE id = ? AND logo_path NOT LIKE 'local:%'`, logoPath, id)
 	return err
 }
 

@@ -63,6 +63,7 @@ type Metadata struct {
 	Poster        string // NFO 里的 <poster> 文件名
 	Thumb         string // <thumb>
 	Fanart        string // <fanart>
+	ClearLogo     string // <thumb aspect="clearlogo"> 或 <clearlogo> 指定的本地文件名
 
 	// 电影 NFO 的 <set><name> 合集名（Emby/Jellyfin 的 BoxSet）。
 	// <set> 直接写文本或没有 <name> 时也认；季/剧集 NFO 里不参与识别。
@@ -108,6 +109,12 @@ type rawSet struct {
 	Text     string `xml:",chardata"`
 }
 
+type rawThumb struct {
+	Aspect string `xml:"aspect,attr"`
+	Season *int   `xml:"season,attr"`
+	Text   string `xml:",chardata"`
+}
+
 // rawNFO 不限定根节点名：movie / episodedetails / tvshow 都能解。
 type rawNFO struct {
 	XMLName       xml.Name      `xml:""`
@@ -134,8 +141,9 @@ type rawNFO struct {
 	Director      []string      `xml:"director"`
 	Actor         []rawActor    `xml:"actor"`
 	Poster        string        `xml:"poster"`
-	Thumb         string        `xml:"thumb"`
+	Thumbs        []rawThumb    `xml:"thumb"`
 	Fanart        string        `xml:"fanart"`
+	ClearLogoTag  string        `xml:"clearlogo"`
 	TmdbIDTag     string        `xml:"tmdbid"`
 	UniqueID      []rawUniqueID `xml:"uniqueid"`
 	Ratings       []rawRating   `xml:"ratings>rating"`
@@ -201,6 +209,23 @@ func Parse(data []byte) (*Metadata, error) {
 		return nil, err
 	}
 
+	thumb := ""
+	if len(raw.Thumbs) > 0 {
+		thumb = strings.TrimSpace(raw.Thumbs[0].Text)
+	}
+	clearLogo := strings.TrimSpace(raw.ClearLogoTag)
+	if clearLogo == "" {
+		for _, th := range raw.Thumbs {
+			// 季海报用的是 aspect="poster" season="N"，不能当 clearlogo。
+			if strings.EqualFold(th.Aspect, "clearlogo") && th.Season == nil {
+				if v := strings.TrimSpace(th.Text); v != "" {
+					clearLogo = v
+					break
+				}
+			}
+		}
+	}
+
 	m := &Metadata{
 		Title:         strings.TrimSpace(raw.Title),
 		OriginalTitle: strings.TrimSpace(raw.OriginalTitle),
@@ -214,8 +239,9 @@ func Parse(data []byte) (*Metadata, error) {
 		Rating:        raw.Rating,
 		OfficialRate:  firstNonEmpty(raw.MPAA, raw.CustomRating),
 		Poster:        strings.TrimSpace(raw.Poster),
-		Thumb:         strings.TrimSpace(raw.Thumb),
+		Thumb:         thumb,
 		Fanart:        strings.TrimSpace(raw.Fanart),
+		ClearLogo:     clearLogo,
 	}
 
 	// 简介优先 plot，其次 originalplot，最后 outline。
@@ -388,6 +414,7 @@ func (m *Metadata) MissingImages(dir string) []string {
 	check(m.Poster)
 	check(m.Thumb)
 	check(m.Fanart)
+	check(m.ClearLogo)
 	return out
 }
 
@@ -506,6 +533,25 @@ func (m *Metadata) BackdropFile(dir, stem string) string {
 		"backdrop.jpg", "backdrop.png",
 		stem+"-fanart.jpg", stem+"-fanart.png",
 		"background.jpg", "background.png",
+	)
+}
+
+// ClearLogoFile 返回本地透明标题图（ClearLogo）的绝对路径。
+// 优先 NFO 声明的本地文件，其次 Kodi / tinyMediaManager / Emby 常见命名。
+// NFO 里指向 fanart.tv 等外链的 <thumb aspect="clearlogo"> 会被 localFile 忽略，
+// 自动退回到同目录的 clearlogo.png。
+func (m *Metadata) ClearLogoFile(dir, stem string) string {
+	if m != nil {
+		if p := localFile(dir, m.ClearLogo); p != "" {
+			return p
+		}
+	}
+	return firstFile(dir,
+		"clearlogo.png", "clearlogo.jpg", "clearlogo.jpeg", "clearlogo.webp",
+		stem+"-clearlogo.png", stem+"-clearlogo.jpg", stem+"-clearlogo.webp",
+		"logo.png", "logo.jpg", "logo.jpeg", "logo.webp",
+		stem+"-logo.png", stem+"-logo.jpg",
+		"titlelogo.png", "titlelogo.jpg",
 	)
 }
 
