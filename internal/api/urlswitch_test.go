@@ -159,3 +159,35 @@ func TestStreamLocationDisabled(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestPublicNeedsStreamProxy(t *testing.T) {
+	h := &Handler{cfg: config.Config{}}
+	raw := "http://192.168.2.139:5211/api/strm/play/1/abc"
+
+	// Cloudflare Tunnel：X-Forwarded-Host 是公网域名，CF-Connecting-IP 是公网 IP。
+	wan := httptest.NewRequest("GET", "http://127.0.0.1:886/Videos/x/stream", nil)
+	wan.Header.Set("X-Forwarded-Host", "lime-dev.oiujm.com")
+	wan.Header.Set("X-Forwarded-Proto", "https")
+	wan.Header.Set("CF-Connecting-IP", "8.221.172.2")
+	if !isPublicClientRequest(wan) || !h.publicNeedsStreamProxy(wan, raw) {
+		t.Fatal("cloudflare tunnel client should be proxied when upstream is private")
+	}
+
+	// 配置 LIME_REWRITE_PUBLIC 后，上游已是公网地址，不需要服务端中转。
+	hRewrite := &Handler{cfg: config.Config{
+		RewriteEnabled: true,
+		RewriteFrom:    "192.168.2.139:5211",
+		RewriteLocal:   "192.168.2.139:5211",
+		RewritePublic:  "https://pan-dev.oiujm.com",
+	}}
+	if hRewrite.publicNeedsStreamProxy(wan, raw) {
+		t.Fatal("public rewrite target should not be proxied")
+	}
+
+	// 局域网直连：仍然 302 直连内网 PanSave，不占 NAS 上行。
+	lan := httptest.NewRequest("GET", "http://192.168.2.219:886/Videos/x/stream", nil)
+	lan.RemoteAddr = "192.168.2.100:54321"
+	if isPublicClientRequest(lan) || h.publicNeedsStreamProxy(lan, raw) {
+		t.Fatal("LAN client should keep direct 302")
+	}
+}

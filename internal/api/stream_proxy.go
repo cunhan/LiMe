@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"lime/internal/config"
 	"lime/internal/store"
 )
 
@@ -42,8 +43,14 @@ func (h *Handler) proxyStream(w http.ResponseWriter, r *http.Request, src *store
 		return
 	}
 
+	// 115 的直链和 UA 绑定，必须用播放器自己的 UA 去取；和 resolveURL
+	// 使用同一个 UA，避免解析出的 CDN 签名在取流时被拒绝（403）。
+	ua := r.UserAgent()
+	if ua == "" {
+		ua = "LiMe/" + config.DefaultVersion
+	}
 	final := location
-	if u, err := h.resolveURL(r.Context(), location, r.UserAgent(), autoResolveTimeout); err == nil && u != "" {
+	if u, err := h.resolveURL(r.Context(), location, ua, autoResolveTimeout); err == nil && u != "" {
 		final = u
 	}
 
@@ -52,8 +59,7 @@ func (h *Handler) proxyStream(w http.ResponseWriter, r *http.Request, src *store
 		writeError(w, http.StatusBadGateway, "upstream url")
 		return
 	}
-	// 115 的直链和 UA 绑定，必须用播放器自己的 UA 去取。
-	req.Header.Set("User-Agent", r.UserAgent())
+	req.Header.Set("User-Agent", ua)
 	for _, k := range []string{"Range", "If-Range", "Accept", "Accept-Language"} {
 		if v := r.Header.Get(k); v != "" {
 			req.Header.Set(k, v)

@@ -302,6 +302,38 @@ func safeLocation(raw string) string {
 	return b.String()
 }
 
+// isPublicClientRequest 判断请求是否来自反代后的公网客户端（Cloudflare Tunnel 等）。
+// 反代本机到 LiMe 的连接都是 127.0.0.1，必须靠转发头还原真实来源；
+// 没有转发头的直连请求维持原有 302 行为，不误伤内网部署。
+func isPublicClientRequest(r *http.Request) bool {
+	for _, h := range []string{"CF-Connecting-IP", "X-Real-IP"} {
+		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
+			if ip := net.ParseIP(v); ip != nil && !isPrivateIP(ip) {
+				return true
+			}
+		}
+	}
+	if v := firstForwarded(r.Header.Get("X-Forwarded-For")); v != "" {
+		if ip := net.ParseIP(v); ip != nil && !isPrivateIP(ip) {
+			return true
+		}
+	}
+	if hf := firstForwarded(r.Header.Get("X-Forwarded-Host")); hf != "" {
+		return !isPrivateHost(hf)
+	}
+	return false
+}
+
+// publicNeedsStreamProxy 判断公网客户端拿到的 302 目标是否是内网地址。
+// 这种情况下客户端无法直连上游，必须由 LiMe 服务端中转；
+// 同时服务端用客户端自己的 UA 取流，保证 115 CDN 直链的 UA 签名一致。
+func (h *Handler) publicNeedsStreamProxy(r *http.Request, raw string) bool {
+	if !isPublicClientRequest(r) {
+		return false
+	}
+	return isPrivateHost(hostOnly(h.streamLocation(r, raw)))
+}
+
 // rewriteTarget 判断当前客户端应使用哪个地址：局域网用 local，公网用 public。
 func (h *Handler) rewriteTarget(r *http.Request) string {
 	local, public := h.cfg.RewriteLocal, h.cfg.RewritePublic

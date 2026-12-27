@@ -14,6 +14,7 @@
 - 相似推荐 SQL 的 `CROSS JOIN ... ON` 改为 `JOIN`，兼容 PostgreSQL（SQLite 同样有效）。
 - `PurgeOrphanScrapeFailures` 与 `BackfillPinyin` 的存在性查询改扫布尔值，兼容 PostgreSQL `EXISTS` 返回类型。
 - PostgreSQL 下 `/web/api/backup` 提前返回明确的不支持提示（`pg_dump`），不再创建空目录并记为 500。
+- Cloudflare Tunnel 等公网反代下无法起播：当上游 302 目标是内网 PanSave 地址时，改由 LiMe 服务端按客户端 UA 中转取流，避免把内网地址暴露给客户端；并跳过预解析 CDN 直链（115 直链与 UA 绑定，UA 不一致会 403）。局域网直连仍保持 302 直连。
 
 ## [v1.23.40] - 2026-12-26
 

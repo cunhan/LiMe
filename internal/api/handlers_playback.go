@@ -187,7 +187,8 @@ func (h *Handler) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	// 直链就绕开了反代，副本分配不生效。这里必须保持反代地址。
 	if h.playbackDirect.Load() && h.resolveRedirect.Load() && len(out) > 0 && !h.mediaPathStrm(r) &&
 		preferred.Cloud != "local" &&
-		!usesRelativeStreamURL(r) && h.directURLClientAllowed(r.UserAgent()) {
+		!usesRelativeStreamURL(r) && h.directURLClientAllowed(r.UserAgent()) &&
+		!h.publicNeedsStreamProxy(r, preferred.URL) {
 		resolveStart := time.Now()
 		// 和 serveStream 用同一个改写后的地址，缓存 key 才对得上；
 		// 否则开启 LIME_REWRITE_* 时会解析原始 host 并超时，直链加速永远不生效。
@@ -376,6 +377,14 @@ func (h *Handler) serveStream(w http.ResponseWriter, r *http.Request) {
 	location := h.streamLocation(r, src.URL)
 	// 开启 LIME_YAMBY_PROXY 时，由 LiMe 中转 Yamby 的视频流。
 	if h.cfg.ProxyYamby && usesRelativeStreamURL(r) {
+		h.proxyStream(w, r, src, location)
+		return
+	}
+
+	// 公网客户端经 Cloudflare Tunnel 等访问时，302 不能指向内网 PanSave
+	// （客户端根本连不上）；由 LiMe 用客户端自己的 UA 从服务端中转取流，
+	// 这样既不会暴露内网地址，也保证 115 CDN 直链与 UA 签名一致。
+	if h.publicNeedsStreamProxy(r, src.URL) {
 		h.proxyStream(w, r, src, location)
 		return
 	}
