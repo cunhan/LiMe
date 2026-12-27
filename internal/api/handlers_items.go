@@ -867,6 +867,13 @@ func (h *Handler) favoriteItems(w http.ResponseWriter, r *http.Request) {
 	q.FavoriteOnly = true
 	q.Limit = h.clampListLimit(q.Limit, 100)
 
+	// 客户端收藏页选「合集」分类时请求 /Users/{id}/FavoriteItems?IncludeItemTypes=BoxSet。
+	// 合集不在 items 表，直接转给合集列表并按收藏过滤。
+	if boxSetQueryTypes(q.Types) {
+		h.writeBoxSetList(w, r, user, q.StartIndex, q.Limit, firstSortBy(q.SortBy), q.Descending, q.SearchTerm, nil, q.ListItemIDs, true)
+		return
+	}
+
 	allowed, all, aerr := h.allowedLibraries(user)
 	if aerr != nil {
 		h.log.Error("load library access", "err", aerr)
@@ -1135,7 +1142,7 @@ func (h *Handler) queryItems(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		h.writeBoxSetList(w, r, user, q.StartIndex, q.Limit, firstSortBy(q.SortBy), q.Descending, q.SearchTerm, scopedLibs, itemIDs)
+		h.writeBoxSetList(w, r, user, q.StartIndex, q.Limit, firstSortBy(q.SortBy), q.Descending, q.SearchTerm, scopedLibs, itemIDs, q.FavoriteOnly)
 		return
 	}
 
@@ -2013,7 +2020,9 @@ func (h *Handler) latestToDto(r *http.Request, user *store.User, items []*store.
 	return out
 }
 
-// resumeItems 返回继续观看列表。数据来自 playstates：有进度、没看完。
+// resumeItems 返回继续观看列表：有进度未看完的条目，加上「刚看完一集、
+// 下一集还没打开」的剧（返回下一集），按最近观看时间合并排序。
+// 客户端显式带 IsResumable=true 时只返回有进度的续播条目。
 func (h *Handler) resumeItems(w http.ResponseWriter, r *http.Request) {
 	user, ok := h.requireUser(w, r)
 	if !ok {
@@ -2024,6 +2033,8 @@ func (h *Handler) resumeItems(w http.ResponseWriter, r *http.Request) {
 	limit := atoiDefault(v.Get("Limit"), 20)
 	start := atoiDefault(v.Get("StartIndex"), 0)
 	types := normalizeTypes(splitCSV(v.Get("IncludeItemTypes")))
+	resumableOnly := strings.EqualFold(v.Get("IsResumable"), "true") ||
+		containsFold(splitCSV(v.Get("Filters")), "IsResumable")
 
 	allowed, all, aerr := h.allowedLibraries(user)
 	if aerr != nil {
@@ -2038,7 +2049,16 @@ func (h *Handler) resumeItems(w http.ResponseWriter, r *http.Request) {
 	// 权限/分级过滤下推到 SQL：既避免分页后过滤导致页不满，
 	// 也保证 TotalRecordCount 是过滤后的真实总数。
 	// ParentId 下推：库内「继续观看」不应该混进别的库。
-	ids, total, err := h.db.ResumeItemIDs(user.ID, types, libIDs, maxRatingOf(user), limit, start, v.Get("ParentId"))
+	var (
+		ids   []string
+		total int
+		err   error
+	)
+	if resumableOnly {
+		ids, total, err = h.db.ResumeItemIDs(user.ID, types, libIDs, maxRatingOf(user), limit, start, v.Get("ParentId"))
+	} else {
+		ids, total, err = h.db.ResumeWithNextUpIDs(user.ID, types, libIDs, maxRatingOf(user), limit, start, v.Get("ParentId"))
+	}
 	if err != nil {
 		h.log.Error("resume items", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -2052,7 +2072,7 @@ func (h *Handler) resumeItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ResumeItemIDs 已按最近播放排好序，这里保持顺序。
+	// 查询已按最近播放排好序，这里保持顺序。
 	items := make([]*store.Item, 0, len(ids))
 	for _, id := range ids {
 		if it, ok := byID[id]; ok {

@@ -34,11 +34,15 @@ type BoxSetQuery struct {
 	// ItemIDs 对应客户端的 ListItemIds：只返回包含这些条目（任一）的合集。
 	// Emby 客户端在电影详情页查「所属合集」就是
 	// IncludeItemTypes=Playlist,BoxSet&ListItemIds={电影ID}。
-	ItemIDs    []string
-	SortBy     string
-	Descending bool
-	StartIndex int
-	Limit      int
+	ItemIDs []string
+	// FavoriteOnly 对应客户端的 IsFavorite=true / Filters=IsFavorite，
+	// 按 UserID 过滤收藏的合集；UserID 为空时不会命中任何收藏。
+	UserID       string
+	FavoriteOnly bool
+	SortBy       string
+	Descending   bool
+	StartIndex   int
+	Limit        int
 }
 
 func (d *DB) UpsertBoxSet(b *BoxSet) error { return upsertBoxSet(d.DB, b) }
@@ -186,10 +190,67 @@ func boxSetWhere(q BoxSetQuery) (string, []any) {
 			args = append(args, id)
 		}
 	}
+	if q.FavoriteOnly {
+		where = append(where, `EXISTS (SELECT 1 FROM boxset_favorites bf
+			WHERE bf.boxset_id = b.id AND bf.user_id = ?)`)
+		args = append(args, q.UserID)
+	}
 	if len(where) == 0 {
 		return "", args
 	}
 	return " WHERE " + strings.Join(where, " AND "), args
+}
+
+// SetBoxSetFavorite 切换用户对合集的收藏。
+func (d *DB) SetBoxSetFavorite(userID, boxsetID string, favorite bool) error {
+	if favorite {
+		_, err := d.Exec(`
+INSERT INTO boxset_favorites (user_id, boxset_id, created_at)
+VALUES (?,?,?)
+ON CONFLICT(user_id, boxset_id) DO NOTHING`,
+			userID, boxsetID, time.Now().Unix())
+		return err
+	}
+	_, err := d.Exec(`DELETE FROM boxset_favorites WHERE user_id = ? AND boxset_id = ?`, userID, boxsetID)
+	return err
+}
+
+// BoxSetFavorites 批量读取用户对给定合集的收藏状态。
+func (d *DB) BoxSetFavorites(userID string, boxsetIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(boxsetIDs))
+	if userID == "" || len(boxsetIDs) == 0 {
+		return out, nil
+	}
+	const chunk = 400
+	for start := 0; start < len(boxsetIDs); start += chunk {
+		end := min(start+chunk, len(boxsetIDs))
+		ids := boxsetIDs[start:end]
+		q := `SELECT boxset_id FROM boxset_favorites
+WHERE user_id = ? AND boxset_id IN (` + placeholders(len(ids)) + `)`
+		args := make([]any, 0, len(ids)+1)
+		args = append(args, userID)
+		for _, id := range ids {
+			args = append(args, id)
+		}
+		rows, err := d.Query(q, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
 }
 
 // ListBoxSets 返回合集列表（Emby 的 /BoxSets）。

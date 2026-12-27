@@ -99,7 +99,7 @@ func (h *Handler) homeScreenSection(w http.ResponseWriter, r *http.Request) {
 		items = h.itemsToDto(r, user, filterByRating(user, rows))
 
 	case "ContinueWatching":
-		ids, _, err := h.db.ResumeItemIDs(user.ID, nil, libIDs, maxRatingOf(user), 12, 0, "")
+		ids, _, err := h.db.ResumeWithNextUpIDs(user.ID, nil, libIDs, maxRatingOf(user), 12, 0, "")
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal error")
 			return

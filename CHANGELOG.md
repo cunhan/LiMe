@@ -17,6 +17,8 @@
 - Cloudflare Tunnel 等公网反代下无法起播：当上游 302 目标是内网 PanSave 地址时，改由 LiMe 服务端按客户端 UA 中转取流，避免把内网地址暴露给客户端；并跳过预解析 CDN 直链（115 直链与 UA 绑定，UA 不一致会 403）。局域网直连仍保持 302 直连。
 - 媒体目录里的本地 ClearLogo（`clearlogo.png` 等）未被读取：扫描器此前只把它当作元数据变更信号，现在解析 NFO `<thumb aspect="clearlogo">` / `<clearlogo>` 及常见本地命名，写入 `logo_path`（`local:` 前缀），透明 PNG 原样提供给 `/Items/{id}/Images/Logo`；重扫与 TMDB 刮削不再覆盖本地标题图。
 - PostgreSQL 库使用 `en_US.utf8` 等非 C 排序规则时，扫描收尾的越界清理把全部片源误判为越界并卡死在整库 DELETE：`prefix` 把末尾 `/` 递增成 `0` 的范围上界在忽略标点的排序规则下失效；现在路径前缀比较统一加 `COLLATE "C"` 并补 `idx_media_sources_strm_c` 索引，同时新增真实 PG 排序规则回归测试。
+- 查看收藏合集时返回全部合集：合集不在 `items` 表，客户端的 `IsFavorite=true` / `Filters=IsFavorite` 筛选被合集列表忽略，且合集无法收藏。新增 `boxset_favorites` 表保存按用户的合集收藏，收藏开关与 `/BoxSets`、`/Items?IncludeItemTypes=BoxSet`、`/Users/{id}/FavoriteItems`、`/UserItems/{id}/UserData` 全链路支持收藏与筛选。
+- 看完一集但没打开下一集的剧从「继续观看」栏目消失：原先 `/Items/Resume` 与首页 `ContinueWatching` 只认 `position_ticks > 0` 的未完成进度，看完一集后进度清零即被移出。现在合并 NextUp 的下一集并按最近观看时间排序、按剧去重，同时尊重 `HideFromResume`、媒体库权限、`IncludeItemTypes` 与显式 `IsResumable=true`。
 
 ## [v1.23.40] - 2026-12-26
 

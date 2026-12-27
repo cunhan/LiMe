@@ -1,6 +1,7 @@
 package store
 
 import (
+	"sort"
 	"strings"
 	"time"
 )
@@ -322,12 +323,15 @@ FROM playstates WHERE user_id = ? AND item_id IN (` + placeholders(len(ids)) + `
 	return out, nil
 }
 
-// ResumeItemIDs 返回「继续观看」条目：有进度且未看完，按最近播放倒序。
-// libraryIDs 为空表示不限库；maxRating > 0 时过滤超过家长分级的条目。
-// 两个过滤条件都进 SQL，保证 TotalRecordCount 和分页一致。
-// parentID 用变参保持旧调用兼容：库内「继续观看」必须按父级过滤，
-// 否则会把其它库的进度混进来。
-func (d *DB) ResumeItemIDs(userID string, types, libraryIDs []string, maxRating, limit, start int, parentID ...string) ([]string, int, error) {
+type resumeEntry struct {
+	itemID    string
+	groupID   string
+	updatedAt int64
+}
+
+// resumeEntries 返回有进度且未看完的条目，按剧去重后按最近播放倒序。
+// 同一部剧的多个单集都有进度时只保留最近看的那一集，电影按自身 ID 分组。
+func (d *DB) resumeEntries(userID string, types, libraryIDs []string, maxRating int, parentID string) ([]resumeEntry, error) {
 	where := []string{"p.user_id = ?", "p.played = 0", "p.position_ticks > 0", "p.hide_from_resume = 0"}
 	args := []any{userID}
 	if len(types) > 0 {
@@ -346,9 +350,8 @@ func (d *DB) ResumeItemIDs(userID string, types, libraryIDs []string, maxRating,
 		where = append(where, "(i.rating_score = 0 OR i.rating_score <= ?)")
 		args = append(args, maxRating)
 	}
-	if len(parentID) > 0 && parentID[0] != "" {
-		pid := parentID[0]
-		if it, err := d.GetItem(pid); err == nil {
+	if parentID != "" {
+		if it, err := d.GetItem(parentID); err == nil {
 			switch it.Type {
 			case TypeSeries:
 				where = append(where, "i.series_id = ?")
@@ -358,63 +361,243 @@ func (d *DB) ResumeItemIDs(userID string, types, libraryIDs []string, maxRating,
 				where = append(where, "i.parent_id = ?")
 			}
 			args = append(args, it.ID)
-		} else if _, err := d.GetLibrary(pid); err == nil {
+		} else if _, err := d.GetLibrary(parentID); err == nil {
 			where = append(where, "i.library_id = ?")
-			args = append(args, pid)
+			args = append(args, parentID)
 		} else {
 			// 未知父级返回空，不能退化成全量列表。
-			return []string{}, 0, nil
+			return []resumeEntry{}, nil
 		}
 	}
 
-	cond := strings.Join(where, " AND ")
-
-	// 同一部剧的多个单集都有进度时，只保留最近看的那一集，
-	// 否则「继续观看」会整季铺满同一张海报。电影按自身 ID 分组。
 	const resumeGroup = `CASE WHEN i.type = 'Episode'
 		AND i.series_id IS NOT NULL AND i.series_id <> ''
 		THEN i.series_id ELSE i.id END`
 
-	var total int
-	if err := d.QueryRow(
-		`SELECT COUNT(DISTINCT `+resumeGroup+`)
-FROM playstates p JOIN items i ON i.id = p.item_id WHERE `+cond,
-		args...,
-	).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	if limit <= 0 {
-		limit = 20
-	}
 	q := `WITH base AS (
 	SELECT p.item_id, p.updated_at, ` + resumeGroup + ` AS grp
 	FROM playstates p JOIN items i ON i.id = p.item_id
-	WHERE ` + cond + `
+	WHERE ` + strings.Join(where, " AND ") + `
 ), ranked AS (
-	SELECT item_id, updated_at,
+	SELECT item_id, updated_at, grp,
 	       ROW_NUMBER() OVER (PARTITION BY grp ORDER BY updated_at DESC, item_id) AS rn
 	FROM base
 )
-SELECT item_id FROM ranked WHERE rn = 1
-ORDER BY updated_at DESC, item_id
-LIMIT ? OFFSET ?`
+SELECT item_id, updated_at, grp FROM ranked WHERE rn = 1
+ORDER BY updated_at DESC, item_id`
 
-	rows, err := d.Query(q, append(args, limit, max0(start))...)
+	rows, err := d.Query(q, args...)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
 
-	ids := make([]string, 0, limit)
+	out := make([]resumeEntry, 0, 16)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var e resumeEntry
+		if err := rows.Scan(&e.itemID, &e.updatedAt, &e.groupID); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func pageResumeEntries(entries []resumeEntry, limit, start int) []string {
+	if start < 0 {
+		start = 0
+	}
+	if start >= len(entries) {
+		return []string{}
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	end := min(start+limit, len(entries))
+	ids := make([]string, 0, end-start)
+	for _, e := range entries[start:end] {
+		ids = append(ids, e.itemID)
+	}
+	return ids
+}
+
+// ResumeItemIDs 返回「继续观看」条目：有进度且未看完，按最近播放倒序。
+// libraryIDs 为空表示不限库；maxRating > 0 时过滤超过家长分级的条目。
+// 两个过滤条件都进 SQL，保证 TotalRecordCount 和分页一致。
+// parentID 用变参保持旧调用兼容：库内「继续观看」必须按父级过滤，
+// 否则会把其它库的进度混进来。
+func (d *DB) ResumeItemIDs(userID string, types, libraryIDs []string, maxRating, limit, start int, parentID ...string) ([]string, int, error) {
+	pid := ""
+	if len(parentID) > 0 {
+		pid = parentID[0]
+	}
+	entries, err := d.resumeEntries(userID, types, libraryIDs, maxRating, pid)
+	if err != nil {
+		return nil, 0, err
+	}
+	return pageResumeEntries(entries, limit, start), len(entries), nil
+}
+
+// ResumeWithNextUpIDs 在续播进度之外，把「刚看完上一集、下一集还没打开」的剧
+// 也纳入继续观看，返回下一集并按最近观看时间合并排序、按剧去重。
+// 很多客户端的「继续观看」栏目只请求 /Items/Resume，不单独请求 /Shows/NextUp；
+// 若只看 position_ticks>0，看完一集后这部剧就会从该栏目消失。
+// 尊重 hide_from_resume、媒体库权限、家长分级和 IncludeItemTypes 过滤。
+func (d *DB) ResumeWithNextUpIDs(userID string, types, libraryIDs []string, maxRating, limit, start int, parentID string) ([]string, int, error) {
+	entries, err := d.resumeEntries(userID, types, libraryIDs, maxRating, parentID)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	wantNextUp := len(types) == 0
+	for _, t := range types {
+		if strings.EqualFold(t, TypeEpisode) {
+			wantNextUp = true
+			break
+		}
+	}
+	if !wantNextUp {
+		return pageResumeEntries(entries, limit, start), len(entries), nil
+	}
+
+	nexts, _, err := d.NextUpQuery(NextUpOptions{
+		UserID:           userID,
+		Limit:            10000,
+		ParentID:         parentID,
+		LibraryIDs:       libraryIDs,
+		MaxRating:        maxRating,
+		IncludeResumable: false,
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(nexts) == 0 {
+		return pageResumeEntries(entries, limit, start), len(entries), nil
+	}
+
+	seen := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		seen[e.groupID] = true
+	}
+	bySeries := make(map[string]string)
+	seriesIDs := make([]string, 0, len(nexts))
+	for _, it := range nexts {
+		if it.SeriesID == "" || seen[it.SeriesID] {
+			continue
+		}
+		if _, dup := bySeries[it.SeriesID]; dup {
+			continue
+		}
+		bySeries[it.SeriesID] = it.ID
+		seriesIDs = append(seriesIDs, it.SeriesID)
+	}
+	if len(seriesIDs) == 0 {
+		return pageResumeEntries(entries, limit, start), len(entries), nil
+	}
+
+	// 每部剧的最近观看时间（取该剧所有已播放单集的 updated_at 最大值）。
+	lastAt := make(map[string]int64, len(seriesIDs))
+	const chunk = 400
+	for s := 0; s < len(seriesIDs); s += chunk {
+		e := min(s+chunk, len(seriesIDs))
+		part := seriesIDs[s:e]
+		q := `SELECT series_id, MAX(updated_at) FROM playstates
+WHERE user_id = ? AND item_type = 'Episode' AND series_id IN (` + placeholders(len(part)) + `)
+GROUP BY series_id`
+		args := append([]any{userID}, toAnySlice(part)...)
+		rows, err := d.Query(q, args...)
+		if err != nil {
 			return nil, 0, err
 		}
-		ids = append(ids, id)
+		for rows.Next() {
+			var sid string
+			var at int64
+			if err := rows.Scan(&sid, &at); err != nil {
+				rows.Close()
+				return nil, 0, err
+			}
+			lastAt[sid] = at
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		rows.Close()
 	}
-	return ids, total, rows.Err()
+
+	// 客户端对剧或某集点「移除观看记录」后，这部剧也不应从继续观看回来。
+	hiddenSeries := make(map[string]bool)
+	hiddenItems := make(map[string]bool)
+	targets := make([]string, 0, len(seriesIDs)*2)
+	targets = append(targets, seriesIDs...)
+	for _, sid := range seriesIDs {
+		targets = append(targets, bySeries[sid])
+	}
+	for s := 0; s < len(targets); s += chunk {
+		e := min(s+chunk, len(targets))
+		part := targets[s:e]
+		q := `SELECT p.item_id, i.series_id, p.series_id
+FROM playstates p LEFT JOIN items i ON i.id = p.item_id
+WHERE p.user_id = ? AND p.hide_from_resume = 1
+  AND (p.item_id IN (` + placeholders(len(part)) + `)
+       OR i.series_id IN (` + placeholders(len(part)) + `)
+       OR p.series_id IN (` + placeholders(len(part)) + `))`
+		args := append([]any{userID}, toAnySlice(part)...)
+		args = append(args, toAnySlice(part)...)
+		args = append(args, toAnySlice(part)...)
+		rows, err := d.Query(q, args...)
+		if err != nil {
+			return nil, 0, err
+		}
+		for rows.Next() {
+			var itemID string
+			var itemSeries, stateSeries *string
+			if err := rows.Scan(&itemID, &itemSeries, &stateSeries); err != nil {
+				rows.Close()
+				return nil, 0, err
+			}
+			if bySeries[itemID] != "" {
+				hiddenItems[itemID] = true
+			}
+			// 客户端可能直接对剧 ID 点「移除观看记录」。
+			if _, ok := bySeries[itemID]; ok {
+				hiddenSeries[itemID] = true
+			}
+			for _, sid := range []*string{itemSeries, stateSeries} {
+				if sid != nil && bySeries[*sid] != "" {
+					hiddenSeries[*sid] = true
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		rows.Close()
+	}
+
+	for _, sid := range seriesIDs {
+		if hiddenSeries[sid] || hiddenItems[bySeries[sid]] {
+			continue
+		}
+		entries = append(entries, resumeEntry{
+			itemID:    bySeries[sid],
+			groupID:   sid,
+			updatedAt: lastAt[sid],
+		})
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].updatedAt > entries[j].updatedAt
+	})
+	return pageResumeEntries(entries, limit, start), len(entries), nil
+}
+
+func toAnySlice(ss []string) []any {
+	out := make([]any, len(ss))
+	for i, s := range ss {
+		out[i] = s
+	}
+	return out
 }
 
 // SetPlayed 标记已看/未看。标记已看时把进度清零，符合 Jellyfin 的语义。

@@ -335,3 +335,68 @@ func TestResumeGroupsEpisodesBySeries(t *testing.T) {
 		t.Fatalf("resume ids=%v total=%d, want [e2] total 1", ids, total)
 	}
 }
+
+// TestResumeWithNextUpIDs 验证「看完第 1 集、没打开第 2 集」的剧仍留在继续观看里：
+// 只请求 /Items/Resume 的客户端不该因为进度归零而把这部剧从栏目里丢掉。
+func TestResumeWithNextUpIDs(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+
+	// 看完第 1 集，第 2 集完全没打开。
+	if err := db.UpsertPlaystate("u1", "e1", 0, true); err != nil {
+		t.Fatal(err)
+	}
+	ids, total, err := db.ResumeWithNextUpIDs("u1", nil, nil, 0, 20, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(ids) != 1 || ids[0] != "e2" {
+		t.Fatalf("resume with next up = %v (total %d), want [e2]", ids, total)
+	}
+	// 原来的纯进度查询仍只认有播放进度的条目。
+	old, oldTotal, err := db.ResumeItemIDs("u1", nil, nil, 0, 20, 0)
+	if err != nil || oldTotal != 0 || len(old) != 0 {
+		t.Fatalf("ResumeItemIDs = %v (total %d), want empty", old, oldTotal)
+	}
+
+	// 只看电影时不混入剧集下一集。
+	ids, total, err = db.ResumeWithNextUpIDs("u1", []string{TypeMovie}, nil, 0, 20, 0, "")
+	if err != nil || total != 0 || len(ids) != 0 {
+		t.Fatalf("movie-only resume = %v (total %d), want empty", ids, total)
+	}
+
+	// 电影有进度时，两类条目按最近观看时间合并排序，且不重复。
+	if err := db.UpsertPlaystate("u1", "m1", 3000, false); err != nil {
+		t.Fatal(err)
+	}
+	ids, total, err = db.ResumeWithNextUpIDs("u1", nil, nil, 0, 20, 0, "")
+	if err != nil || total != 2 || len(ids) != 2 || ids[0] != "m1" || ids[1] != "e2" {
+		t.Fatalf("merged resume = %v (total %d), want [m1 e2]", ids, total)
+	}
+	ids, total, err = db.ResumeWithNextUpIDs("u1", nil, nil, 0, 1, 1, "")
+	if err != nil || total != 2 || len(ids) != 1 || ids[0] != "e2" {
+		t.Fatalf("page 2 = %v (total %d), want [e2]", ids, total)
+	}
+
+	// 客户端「移除观看记录」后不再出现。
+	if err := db.SetHideFromResume("u1", "s1", true); err != nil {
+		t.Fatal(err)
+	}
+	ids, total, err = db.ResumeWithNextUpIDs("u1", nil, nil, 0, 20, 0, "")
+	if err != nil || total != 1 || len(ids) != 1 || ids[0] != "m1" {
+		t.Fatalf("hidden series resume = %v (total %d), want [m1]", ids, total)
+	}
+	if err := db.SetHideFromResume("u1", "s1", false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第 2 集也有进度时只保留进度那集，不重复展示同一集。
+	if err := db.UpsertPlaystate("u1", "e2", 1000, false); err != nil {
+		t.Fatal(err)
+	}
+	ids, total, err = db.ResumeWithNextUpIDs("u1", nil, nil, 0, 20, 0, "")
+	if err != nil || total != 2 || len(ids) != 2 || ids[0] == ids[1] ||
+		(ids[0] != "e2" && ids[1] != "e2") || (ids[0] != "m1" && ids[1] != "m1") {
+		t.Fatalf("in-progress next episode = %v (total %d), want e2 and m1 once", ids, total)
+	}
+}

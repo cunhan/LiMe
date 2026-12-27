@@ -26,6 +26,12 @@ func (h *Handler) boxSetToDto(bs *store.BoxSet, user *store.User) *dto.BaseItemD
 			backdrops = append(backdrops, tag)
 		}
 	}
+	favs, err := h.db.BoxSetFavorites(user.ID, []string{bs.ID})
+	if err != nil {
+		h.log.Warn("load boxset favorite", "boxset", bs.ID, "err", err)
+	}
+	ud := buildUserData(bs.ID, 0, nil)
+	ud.IsFavorite = favs[bs.ID]
 	count := bs.ItemCount
 	d := &dto.BaseItemDto{
 		Name:               bs.Name,
@@ -45,7 +51,7 @@ func (h *Handler) boxSetToDto(bs *store.BoxSet, user *store.User) *dto.BaseItemD
 		LocationType:       "Remote",
 		Genres:             []string{},
 		People:             []dto.PersonDto{},
-		UserData:           buildUserData(bs.ID, 0, nil),
+		UserData:           ud,
 		DateCreated:        formatBoxSetTime(bs.CreatedAt),
 		DateModified:       formatBoxSetTime(bs.UpdatedAt),
 		DateLastSaved:      formatBoxSetTime(bs.UpdatedAt),
@@ -81,14 +87,17 @@ func firstSortBy(sortBy []string) string {
 // scopedLibs 非 nil 时只列指定媒体库的合集（调用方已校验访问权限），
 // 否则按用户可见的全部媒体库过滤。
 // itemIDs 非空时对应 ListItemIds，只返回包含这些条目的合集（电影详情页的所属合集）。
-func (h *Handler) writeBoxSetList(w http.ResponseWriter, r *http.Request, user *store.User, start, limit int, sortBy string, desc bool, search string, scopedLibs, itemIDs []string) {
+// favoriteOnly 对应 IsFavorite=true，只返回该用户收藏的合集。
+func (h *Handler) writeBoxSetList(w http.ResponseWriter, r *http.Request, user *store.User, start, limit int, sortBy string, desc bool, search string, scopedLibs, itemIDs []string, favoriteOnly bool) {
 	q := store.BoxSetQuery{
-		SearchTerm: search,
-		ItemIDs:    itemIDs,
-		SortBy:     sortBy,
-		Descending: desc,
-		StartIndex: start,
-		Limit:      limit,
+		SearchTerm:   search,
+		ItemIDs:      itemIDs,
+		UserID:       user.ID,
+		FavoriteOnly: favoriteOnly,
+		SortBy:       sortBy,
+		Descending:   desc,
+		StartIndex:   start,
+		Limit:        limit,
 	}
 	if scopedLibs != nil {
 		q.LibraryIDs = scopedLibs
@@ -132,10 +141,12 @@ func (h *Handler) boxSets(w http.ResponseWriter, r *http.Request) {
 	v := r.URL.Query()
 	start := atoiDefault(v.Get("StartIndex"), 0)
 	limit := h.clampListLimit(atoiDefault(v.Get("Limit"), 0), 20000)
+	favoriteOnly := strings.EqualFold(v.Get("IsFavorite"), "true") ||
+		containsFold(splitCSV(v.Get("Filters")), "IsFavorite")
 	h.writeBoxSetList(w, r, user, start, limit,
 		firstSortBy(splitCSV(v.Get("SortBy"))),
 		strings.EqualFold(v.Get("SortOrder"), "Descending"),
-		v.Get("SearchTerm"), nil, queryList(v, "ListItemIds", "listItemIds"))
+		v.Get("SearchTerm"), nil, queryList(v, "ListItemIds", "listItemIds"), favoriteOnly)
 }
 
 // boxSet 对应 GET /BoxSets/{boxSetId}。
