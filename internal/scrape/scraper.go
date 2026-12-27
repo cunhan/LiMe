@@ -318,7 +318,8 @@ func (s *Scraper) EpisodeStills() bool {
 }
 
 // SetEpisodeStills 保存单集封面策略。切回「继承剧集海报」时顺手把存量
-// 单集的旧剧照改成剧集海报；切换到剧照则等下一次刮削按季回填。
+// 单集的旧剧照改成剧集海报；切换到剧照则立即启动按季回填 TMDB 链接
+// （只记链接不落盘，客户端请求时再按需下载到缓存目录）。
 func (s *Scraper) SetEpisodeStills(on bool) error {
 	value := "0"
 	if on {
@@ -339,6 +340,10 @@ func (s *Scraper) SetEpisodeStills(on bool) error {
 		if n > 0 {
 			s.log.Info("episode covers switched to series poster", "items", n)
 		}
+		return nil
+	}
+	if !s.StartStillBackfill() {
+		s.log.Info("episode stills backfill deferred (another task running)")
 	}
 	return nil
 }

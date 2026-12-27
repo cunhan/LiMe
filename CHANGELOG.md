@@ -21,6 +21,8 @@
 - 看完一集但没打开下一集的剧从「继续观看」栏目消失：原先 `/Items/Resume` 与首页 `ContinueWatching` 只认 `position_ticks > 0` 的未完成进度，看完一集后进度清零即被移出。现在合并 NextUp 的下一集并按最近观看时间排序、按剧去重，同时尊重 `HideFromResume`、媒体库权限、`IncludeItemTypes` 与显式 `IsResumable=true`。
 - 运维面板更新检测写死上游 `Anboyyt/LiMe` 且 `edge` 构建无法提示更新：现在默认检查部署仓库 `cunhan/LiMe`（可用 `LIME_UPDATE_REPO=owner/repo` 覆盖），发布版按 tag 语义版本比对，`edge` 构建由 CI 注入 `LIME_BUILD_SHA` 并与 main 分支最新提交比对。
 - 刮削图片改为与 Emby 共用媒体目录并按需下载剧照：海报/背景/季海报/ClearLogo 写入媒体目录（`poster.jpg` / `fanart.jpg` / `seasonNN-poster.jpg` / `clearlogo.png`，`media:` 前缀保护不被重扫降级），废弃下载到 `data/images`；单集剧照只存 `tmdb:` 链接，客户端请求时才下载到 `image-cache/stills`；启动时一次性迁移历史 `images/` 缓存并清理无引用旧图。
+- 季海报误写入季目录：`MediaDirForItem` 的季条目改为返回剧集根目录（`seasonNN-poster.jpg` 与剧集海报同目录，与 Emby 及本地季海报读取一致），并在启动时把历史落在季目录的 `media:` 季海报搬回剧集根目录。
+- 单集封面切到「TMDB 剧照」后客户端浏览集列表没有剧照下载：此前切换模式只保存设置，需再手动点回填或等每日刮削，数据库中没有 `tmdb:` 链接时客户端拿不到剧照标签。现在开启剧照模式会自动按季回填链接，面板文案同步为「仅记录链接、按需缓存」，并补集列表 DTO → 图片请求触发缓存下载的回归测试。
 
 ## [v1.23.40] - 2026-12-26
 

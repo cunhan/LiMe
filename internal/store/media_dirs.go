@@ -8,7 +8,7 @@ import (
 	"lime/internal/mediaimage"
 )
 
-// ImageRef 是一条指向 data/images 缓存文件的数据库引用，用于存量图片迁移。
+// ImageRef 是一条图片路径的数据库引用，用于存量图片迁移。
 type ImageRef struct {
 	ItemID string
 	Column string // image_path / backdrop_path / logo_path
@@ -20,19 +20,6 @@ func (d *DB) ItemSourceDir(itemID string) (string, bool) {
 	var sp string
 	err := d.QueryRow(`SELECT strm_path FROM media_sources
 		WHERE item_id = ? AND strm_path <> '' ORDER BY strm_path LIMIT 1`, itemID).Scan(&sp)
-	if err != nil || sp == "" {
-		return "", false
-	}
-	return filepath.Dir(filepath.FromSlash(sp)), true
-}
-
-// SeasonSourceDir 返回某一季下任一单集所在目录。
-func (d *DB) SeasonSourceDir(seasonID string) (string, bool) {
-	var sp string
-	err := d.QueryRow(`SELECT ms.strm_path FROM items e
-		JOIN media_sources ms ON ms.item_id = e.id
-		WHERE e.season_id = ? AND ms.strm_path <> ''
-		ORDER BY ms.strm_path LIMIT 1`, seasonID).Scan(&sp)
 	if err != nil || sp == "" {
 		return "", false
 	}
@@ -98,9 +85,8 @@ func (d *DB) MediaDirForItem(it *Item) (string, bool) {
 		}
 		return "", false
 	case TypeSeason:
-		if dir, ok := d.SeasonSourceDir(it.ID); ok {
-			return dir, true
-		}
+		// 季海报（seasonNN-poster.jpg）与剧集海报同放剧目录，与 Emby 一致；
+		// 扫描器的本地季海报也只从剧集根目录读取，放季目录会读不到。
 		if it.ParentID != "" {
 			return d.SeriesMediaDir(it.ParentID)
 		}
@@ -112,6 +98,28 @@ func (d *DB) MediaDirForItem(it *Item) (string, bool) {
 		return d.SeriesMediaDir(it.ID)
 	}
 	return "", false
+}
+
+// SeasonMediaImageRefs 返回季条目上指向媒体目录的海报引用，
+// 供启动时把历史落在季目录里的季海报搬到剧集根目录。
+func (d *DB) SeasonMediaImageRefs() ([]ImageRef, error) {
+	rows, err := d.Query(`SELECT id, 'image_path', image_path FROM items
+		WHERE type = 'Season' AND image_path LIKE 'media:%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ImageRef
+	for rows.Next() {
+		var ref ImageRef
+		if err := rows.Scan(&ref.ItemID, &ref.Column, &ref.Path); err != nil {
+			return nil, err
+		}
+		if mediaimage.IsMedia(ref.Path) {
+			out = append(out, ref)
+		}
+	}
+	return out, rows.Err()
 }
 
 // LegacyImageRefs 返回所有仍指向 data/images 的条目字段，供启动时一次性迁移。

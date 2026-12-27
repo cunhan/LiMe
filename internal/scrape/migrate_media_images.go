@@ -12,11 +12,15 @@ import (
 	"lime/internal/store"
 )
 
-// MigrateLegacyImages 启动时一次性把历史 data/images 缓存图迁移到媒体目录：
-// 海报/背景/季海报/ClearLogo 复制为与 Emby 共用的文件名并改库路径为 media:；
+// MigrateLegacyImages 启动时一次性把历史图片迁移到最终存储位置：
+// 先前落在季目录里的季海报搬到剧集根目录（与 Emby 及扫描器一致）；
+// data/images 缓存图复制为与 Emby 共用的文件名并改库路径为 media:；
 // 单集剧照查 TMDB 转为 tmdb: 按需链接，不再占用磁盘。
 // 迁移幂等，失败条目保留旧引用，不删除任何源文件；全部成功后才清理无引用旧缓存。
 func (s *Scraper) MigrateLegacyImages(ctx context.Context) error {
+	if err := s.relocateSeasonPosters(ctx); err != nil {
+		return err
+	}
 	refs, err := s.db.LegacyImageRefs()
 	if err != nil || len(refs) == 0 {
 		return err
@@ -103,6 +107,62 @@ func (s *Scraper) MigrateLegacyImages(ctx context.Context) error {
 		} else {
 			s.log.Info("legacy image cache cleaned", "removed", res.RemovedFiles, "bytes", res.RemovedBytes)
 		}
+	}
+	return nil
+}
+
+// relocateSeasonPosters 把历史上写进季目录的 seasonNN-poster 搬回剧集根目录。
+// 与 Emby 的季海报存放规则一致，也让扫描器能从剧目录读到同名本地季海报。
+// 幂等：目标目录相同则跳过；旧文件仍被其他条目引用时保留。
+func (s *Scraper) relocateSeasonPosters(ctx context.Context) error {
+	refs, err := s.db.SeasonMediaImageRefs()
+	if err != nil || len(refs) == 0 {
+		return err
+	}
+	moved, failed := 0, 0
+	for _, ref := range refs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		full := mediaimage.FullPath(ref.Path)
+		name := filepath.Base(full)
+		if !strings.HasPrefix(name, "season") || !strings.Contains(name, "-poster.") {
+			continue
+		}
+		it, err := s.db.GetItem(ref.ItemID)
+		if err != nil {
+			failed++
+			continue
+		}
+		parent := it.ParentID
+		if parent == "" {
+			parent = it.SeriesID
+		}
+		dir, ok := s.db.SeriesMediaDir(parent)
+		if !ok || !s.mediaDirAllowed(dir) {
+			failed++
+			continue
+		}
+		if filepath.Clean(filepath.Dir(full)) == filepath.Clean(dir) {
+			continue
+		}
+		dest := filepath.Join(dir, name)
+		if err := copyFileAtomic(full, dest); err != nil {
+			s.log.Warn("relocate season poster failed", "item", it.ID, "src", full, "dest", dest, "err", err)
+			failed++
+			continue
+		}
+		if err := s.db.SetItemImageColumn(it.ID, ref.Column, mediaimage.Encode(dest)); err != nil {
+			failed++
+			continue
+		}
+		if n, err := s.db.CountPosterRefs(ref.Path); err == nil && n == 0 {
+			_ = os.Remove(full)
+		}
+		moved++
+	}
+	if moved > 0 || failed > 0 {
+		s.log.Info("relocate season posters done", "moved", moved, "failed", failed)
 	}
 	return nil
 }

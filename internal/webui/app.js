@@ -3472,7 +3472,7 @@
       </div>
       <div class="panel" data-sys="scrape"><h3>单集封面</h3>
         <div class="kv">
-          <div><b>当前方式</b><span>${settings.EpisodeStills ? 'TMDB 剧照（16:9）' : '继承剧集大海报'}</span></div>
+          <div><b>当前方式</b><span>${settings.EpisodeStills ? 'TMDB 剧照（按需缓存）' : '继承剧集大海报'}</span></div>
           <div><b>剧照尺寸</b><span>${esc(settings.StillSize || 'w185')}</span></div>
           <div><b>下载状态</b><span>${stills.Running
             ? `回填中 ${stills.Processed || 0}/${stills.Total || '?'} 季`
@@ -3483,8 +3483,8 @@
         </div>
         <div class="row" style="margin-top:12px">
           <select id="episodeStills" style="max-width:280px">
-            <option value="0" ${!settings.EpisodeStills ? 'selected' : ''}>继承剧集海报（不下载剧照）</option>
-            <option value="1" ${settings.EpisodeStills ? 'selected' : ''}>下载 TMDB 剧照</option>
+            <option value="0" ${!settings.EpisodeStills ? 'selected' : ''}>继承剧集海报（不使用剧照）</option>
+            <option value="1" ${settings.EpisodeStills ? 'selected' : ''}>TMDB 剧照（仅记录链接，按需缓存）</option>
           </select>
           <select id="stillSize" style="max-width:180px">
             <option value="w92" ${settings.StillSize === 'w92' ? 'selected' : ''}>w92（小）</option>
@@ -3495,10 +3495,10 @@
           <button class="primary" data-action="save-settings" data-save-group="scrape">保存封面</button>
         </div>
         <div class="row" style="margin-top:12px">
-          <button data-action="refresh-stills" ${(!settings.EpisodeStills || stills.Running) ? 'disabled' : ''}>重新下载单集剧照（${esc(settings.StillSize || 'w185')}）</button>
+          <button data-action="refresh-stills" ${(!settings.EpisodeStills || stills.Running) ? 'disabled' : ''}>回填单集剧照链接（${esc(settings.StillSize || 'w185')}）</button>
           <button data-action="cleanup-stills">清理单集封面</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">继承模式直接用剧集大海报，省空间也省 TMDB 请求。剧照模式按所选尺寸下载；重新下载会替换旧图并删除旧尺寸文件，每个单集只保留一个版本。清理会把存量单集改回剧集海报并删除剧照文件，面板上传的封面和本地 poster.jpg 不受影响。</p>
+        <p class="muted" style="margin:8px 0 0">继承模式直接用剧集大海报，省空间也省 TMDB 请求。剧照模式只保存 TMDB 链接（按所选尺寸），不占媒体盘；客户端浏览集列表请求剧照时，才下载到数据目录的缓存（image-cache/stills）。切换到剧照模式会自动回填链接，之后客户端才会拿到剧照。清理会把存量单集改回剧集海报，缓存文件由「清理无引用图片和缓存」回收；面板上传的封面和本地 poster.jpg 不受影响。</p>
       </div>
       <div class="panel" data-sys="scrape"><h3>刮削失败报告</h3>
         <div class="kv">
@@ -4645,20 +4645,19 @@
       case 'refresh-stills': {
         const sizeEl = $('#stillSize');
         const size = sizeEl ? sizeEl.value : 'w185';
-        if (!confirm(`按 ${size} 重新下载单集剧照，旧尺寸文件会被删除，确定开始？`)) break;
+        if (!confirm(`按 ${size} 回填单集剧照链接？仅记录 TMDB 链接，客户端请求时才下载到缓存。`)) break;
         await api('/web/api/settings', {
           method: 'PUT',
           body: JSON.stringify({ StillSize: size, EpisodeStills: true }),
         });
-        await api('/web/api/images/stills', { method: 'POST' });
-        toast('已开始回填单集剧照，稍后刷新本页查看进度');
+        toast('已开始回填单集剧照链接，稍后刷新本页查看进度');
         setTimeout(route, 1500);
         break;
       }
       case 'cleanup-stills': {
-        if (!confirm('删除已下载的单集剧照文件，并把单集封面改回剧集海报？此操作不可撤销。')) break;
+        if (!confirm('清除单集剧照链接，并把单集封面改回剧集海报？已下载的缓存文件会由缓存清理回收。')) break;
         const res = await api('/web/api/images/stills', { method: 'DELETE' });
-        toast(`已清理 ${res.Removed || 0} 个剧照文件`);
+        toast(`已清理 ${res.Removed || 0} 个剧照链接`);
         await route();
         break;
       }

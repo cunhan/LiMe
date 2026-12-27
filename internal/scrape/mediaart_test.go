@@ -254,6 +254,96 @@ func TestMigrateLegacyImagesToMediaDirAndLinks(t *testing.T) {
 	}
 }
 
+// setupSeasonLibrary 建一个剧集根目录 + 标准季目录 + 季/单集条目，供季海报目录测试使用。
+func setupSeasonLibrary(t *testing.T, s *Scraper, db *store.DB) (seriesDir, seasonDir string, season *store.Item) {
+	t.Helper()
+	root := filepath.Join(s.cfg.DataDir, "strm")
+	seriesDir = filepath.Join(root, "剧集")
+	seasonDir = filepath.Join(seriesDir, "Season 01")
+	if err := os.MkdirAll(seasonDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(seriesDir, "tvshow.nfo"), []byte("<tvshow/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&store.Item{
+		ID: "s1", LibraryID: "lib", ParentID: "lib", Type: store.TypeSeries,
+		Name: "剧集", TmdbID: "999",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	season = &store.Item{
+		ID: "se1", LibraryID: "lib", ParentID: "s1", SeriesID: "s1",
+		Type: store.TypeSeason, Name: "第 1 季", IndexNumber: 1,
+	}
+	if err := db.UpsertItem(season); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&store.Item{
+		ID: "e1", LibraryID: "lib", ParentID: "se1", SeriesID: "s1", SeasonID: "se1",
+		Type: store.TypeEpisode, Name: "第 1 集", ParentIndexNumber: 1, IndexNumber: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO media_sources (id,item_id,strm_path,url,updated_at)
+		VALUES ('src-season','e1',?,'http://example.invalid',?)`,
+		filepath.ToSlash(filepath.Join(seasonDir, "e1.strm")), time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	return seriesDir, seasonDir, season
+}
+
+func TestSeasonPosterWrittenToSeriesDir(t *testing.T) {
+	s, db, _ := newMediaArtTestScraper(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/w780/p.jpg" {
+			_, _ = w.Write([]byte("SEASON-POSTER"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	seriesDir, _, season := setupSeasonLibrary(t, s, db)
+	rel := s.downloadMediaImage(context.Background(), season, "season", "/p.jpg", "w780", "1")
+	full := mediaimage.FullPath(rel)
+	if !mediaimage.IsMedia(rel) || filepath.Dir(full) != seriesDir || filepath.Base(full) != "season01-poster.jpg" {
+		t.Fatalf("season poster = %q, want %s", rel, filepath.Join(seriesDir, "season01-poster.jpg"))
+	}
+	if data, err := os.ReadFile(full); err != nil || string(data) != "SEASON-POSTER" {
+		t.Fatalf("season poster content = %q, err=%v", data, err)
+	}
+}
+
+func TestRelocateSeasonPostersToSeriesDir(t *testing.T) {
+	s, db, _ := newMediaArtTestScraper(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	seriesDir, seasonDir, season := setupSeasonLibrary(t, s, db)
+	old := filepath.Join(seasonDir, "season01-poster.jpg")
+	if err := os.WriteFile(old, []byte("OLD-SEASON"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	season.ImagePath = mediaimage.Encode(old)
+	if err := db.UpsertItem(season); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MigrateLegacyImages(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetItem("se1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(seriesDir, "season01-poster.jpg")
+	if got.ImagePath != mediaimage.Encode(want) {
+		t.Fatalf("season image_path = %q, want %q", got.ImagePath, mediaimage.Encode(want))
+	}
+	if data, err := os.ReadFile(want); err != nil || string(data) != "OLD-SEASON" {
+		t.Fatalf("relocated poster = %q, err=%v", data, err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old season poster should be removed: %v", err)
+	}
+}
+
 func TestReconcileMediaRefsClearsDeletedFiles(t *testing.T) {
 	s, db, mediaDir := newMediaArtTestScraper(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
