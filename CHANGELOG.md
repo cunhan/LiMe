@@ -19,6 +19,7 @@
 - PostgreSQL 库使用 `en_US.utf8` 等非 C 排序规则时，扫描收尾的越界清理把全部片源误判为越界并卡死在整库 DELETE：`prefix` 把末尾 `/` 递增成 `0` 的范围上界在忽略标点的排序规则下失效；现在路径前缀比较统一加 `COLLATE "C"` 并补 `idx_media_sources_strm_c` 索引，同时新增真实 PG 排序规则回归测试。
 - 查看收藏合集时返回全部合集：合集不在 `items` 表，客户端的 `IsFavorite=true` / `Filters=IsFavorite` 筛选被合集列表忽略，且合集无法收藏。新增 `boxset_favorites` 表保存按用户的合集收藏，收藏开关与 `/BoxSets`、`/Items?IncludeItemTypes=BoxSet`、`/Users/{id}/FavoriteItems`、`/UserItems/{id}/UserData` 全链路支持收藏与筛选。
 - 看完一集但没打开下一集的剧从「继续观看」栏目消失：原先 `/Items/Resume` 与首页 `ContinueWatching` 只认 `position_ticks > 0` 的未完成进度，看完一集后进度清零即被移出。现在合并 NextUp 的下一集并按最近观看时间排序、按剧去重，同时尊重 `HideFromResume`、媒体库权限、`IncludeItemTypes` 与显式 `IsResumable=true`。
+- 运维面板更新检测写死上游 `Anboyyt/LiMe` 且 `edge` 构建无法提示更新：现在默认检查部署仓库 `cunhan/LiMe`（可用 `LIME_UPDATE_REPO=owner/repo` 覆盖），发布版按 tag 语义版本比对，`edge` 构建由 CI 注入 `LIME_BUILD_SHA` 并与 main 分支最新提交比对。
 
 ## [v1.23.40] - 2026-12-26
 

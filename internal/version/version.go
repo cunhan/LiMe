@@ -11,5 +11,9 @@ package version
 //
 //	go build -ldflags "-X lime/internal/version.Version=v1.0.1"
 //
-// 本地直接 go build 时为 dev。
+// 本地直接 go build 时为 dev；CI 构建 main 分支时为 edge。
 var Version = "dev"
+
+// Commit 是当前构建对应的 Git 提交 SHA，由 CI 注入。
+// edge/dev 构建没有语义版本号，运维面板靠它比对仓库 main 分支的最新提交。
+var Commit = "dev"

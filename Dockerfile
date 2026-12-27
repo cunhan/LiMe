@@ -5,8 +5,10 @@ FROM golang:1.26-alpine AS build
 # GitHub Actions 等海外环境可传 build-arg GOPROXY=https://proxy.golang.org,direct
 ARG GOPROXY=https://goproxy.cn,direct
 
-# LiMe 产品版本，由 CI 在打 tag 时注入（如 v1.0.1）；本地构建为 dev。
+# LiMe 产品版本，由 CI 在打 tag 时注入（如 v1.0.1），main 分支为 edge；本地构建为 dev。
 ARG LIME_VERSION=dev
+# 构建对应的 Git 提交，供运维面板在 edge 构建下检测仓库是否有新提交。
+ARG LIME_BUILD_SHA=dev
 
 WORKDIR /src
 
@@ -33,7 +35,7 @@ RUN sed -i \
       -e "s/tokens\.css?v=[0-9A-Za-z._-]*/tokens.css?v=${LIME_VERSION}/g" \
       internal/webui/app/index.html
 
-RUN go build -trimpath -ldflags="-s -w -X lime/internal/version.Version=${LIME_VERSION}" -o /out/lime ./cmd/lime
+RUN go build -trimpath -ldflags="-s -w -X lime/internal/version.Version=${LIME_VERSION} -X lime/internal/version.Commit=${LIME_BUILD_SHA}" -o /out/lime ./cmd/lime
 
 # ---- runtime ----
 FROM alpine:3.20

@@ -581,6 +581,7 @@ mdc_ng 需要一个 Emby/Jellyfin 地址、API Key 和 `userId`：
 | `LIME_HTTP_ADDR` | 监听地址 | `:886` |
 | `LIME_DATA_DIR` | 数据目录（SQLite、缓存） | `./data` |
 | `LIME_DATABASE_URL` | PostgreSQL 连接串（如 `postgres://lime:pass@db:5432/lime?sslmode=disable`）；设置后优先于 `database.json` 和面板配置 | 空（使用 SQLite） |
+| `LIME_UPDATE_REPO` | 运维面板「最新版本」检查的 GitHub 仓库（`owner/repo`）；发布版比对 tag 语义版本，edge 构建比对 main 分支最新提交 | `cunhan/LiMe` |
 | `LIME_BACKUP_DIR` | 数据库每日快照输出目录，留空写数据目录；可指到独立挂载点 | 空 |
 | `LIME_LOG_LEVEL` | 日志级别：`debug` / `info` / `warn` / `error` | `info` |
 | `LIME_LOG_DIR` | 日志文件目录（写 `lime.log` 并按大小轮转） | `<数据目录>/logs` |

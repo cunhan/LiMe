@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,17 +12,23 @@ import (
 	"lime/internal/version"
 )
 
-// 版本检查：面板里提示有没有新版本。查 GitHub releases，失败静默，
+// 版本检查：面板里提示有没有新版本。查 GitHub，失败静默，
 // 结果缓存 6 小时，避免匿名 API 的 60 次/小时额度被面板刷新打满。
 // 缓存过期后先返回旧结果并后台单飞刷新，不让面板请求等 GitHub。
+//
+// 发布版（vX.Y.Z）比对仓库 tag 的最大语义版本；edge 构建没有语义版本号，
+// 比对 main 分支最新 commit 与构建时注入的 Commit SHA。
+// 仓库默认指向部署者自己的仓库，可用 LIME_UPDATE_REPO=owner/repo 覆盖。
 
 const (
-	// 只打 tag 不建 release 时 /releases/latest 会停在很旧的版本，
-	// 所以直接拉 tag 列表自己挑最大的。
-	updateTagsURL    = "https://api.github.com/repos/Anboyyt/LiMe/tags?per_page=100"
-	updateCheckTTL   = 6 * time.Hour
-	updateCheckLimit = 5 * time.Second
+	defaultUpdateRepo = "cunhan/LiMe"
+	updateRepoEnv     = "LIME_UPDATE_REPO"
+	updateBranch      = "main"
+	updateCheckTTL    = 6 * time.Hour
+	updateCheckLimit  = 5 * time.Second
 )
+
+var updateCheckHTTPClient = &http.Client{Timeout: updateCheckLimit}
 
 type updateInfo struct {
 	Current   string `json:"Current"`
@@ -66,7 +73,7 @@ func (h *Handler) webUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		info = updateInfo{
 			Current:   version.Version,
 			CheckedAt: now.UTC().Format(time.RFC3339),
-			URL:       "https://github.com/Anboyyt/LiMe/releases",
+			URL:       "https://github.com/" + updateRepo() + "/releases",
 		}
 	}
 	if !updateCache.refreshing {
@@ -87,23 +94,63 @@ func (h *Handler) refreshUpdateCache() {
 	updateCache.mu.Unlock()
 }
 
-func (h *Handler) fetchLatestRelease() updateInfo {
-	info := updateInfo{
-		Current:   version.Version,
-		CheckedAt: time.Now().UTC().Format(time.RFC3339),
-		URL:       "https://github.com/Anboyyt/LiMe/releases",
+// updateRepo 返回要检查的 GitHub 仓库，格式 owner/repo。
+// 非法配置回退到默认仓库，避免拼出不可信的 API 地址。
+func updateRepo() string {
+	repo := strings.TrimSpace(os.Getenv(updateRepoEnv))
+	if !validUpdateRepo(repo) {
+		return defaultUpdateRepo
 	}
+	return repo
+}
 
-	client := &http.Client{Timeout: updateCheckLimit}
-	req, err := http.NewRequest(http.MethodGet, updateTagsURL, nil)
+func validUpdateRepo(repo string) bool {
+	parts := strings.Split(repo, "/")
+	if len(parts) != 2 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" || len(p) > 100 {
+			return false
+		}
+		for _, r := range p {
+			ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.'
+			if !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func githubGET(url string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		info.Error = err.Error()
-		return info
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "LiMe/"+version.Version)
+	return updateCheckHTTPClient.Do(req)
+}
 
-	resp, err := client.Do(req)
+func (h *Handler) fetchLatestRelease() updateInfo {
+	repo := updateRepo()
+	info := updateInfo{
+		Current:   version.Version,
+		CheckedAt: time.Now().UTC().Format(time.RFC3339),
+		URL:       "https://github.com/" + repo + "/releases",
+	}
+	// 发布版按仓库 tag 比对；edge/dev 构建按 main 分支提交比对。
+	if _, ok := parseVersion(version.Version); ok {
+		return fetchTagUpdate(repo, info)
+	}
+	return fetchCommitUpdate(repo, info)
+}
+
+// fetchTagUpdate 直接拉 tag 列表自己挑最大的语义版本。
+// 只打 tag 不建 release 时 /releases/latest 会停在很旧的版本。
+func fetchTagUpdate(repo string, info updateInfo) updateInfo {
+	resp, err := githubGET("https://api.github.com/repos/" + repo + "/tags?per_page=100")
 	if err != nil {
 		info.Error = "无法访问 GitHub"
 		return info
@@ -139,9 +186,67 @@ func (h *Handler) fetchLatestRelease() updateInfo {
 		return info
 	}
 	info.Latest = bestName
-	info.URL = "https://github.com/Anboyyt/LiMe/releases/tag/" + bestName
+	info.URL = "https://github.com/" + repo + "/releases/tag/" + bestName
 	info.HasUpdate = versionNewer(version.Version, info.Latest)
 	return info
+}
+
+// fetchCommitUpdate 用于 edge 构建：比对本地构建 SHA 与仓库 main 最新提交。
+func fetchCommitUpdate(repo string, info updateInfo) updateInfo {
+	resp, err := githubGET("https://api.github.com/repos/" + repo + "/commits/" + updateBranch)
+	if err != nil {
+		info.Error = "无法访问 GitHub"
+		return info
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		info.Error = "GitHub 返回 " + resp.Status
+		return info
+	}
+
+	var payload struct {
+		SHA string `json:"sha"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil || !isHexSHA(payload.SHA) || len(payload.SHA) < 7 {
+		info.Error = "解析版本信息失败"
+		return info
+	}
+	short := payload.SHA
+	if len(short) > 7 {
+		short = short[:7]
+	}
+	info.Latest = updateBranch + "@" + short
+	info.URL = "https://github.com/" + repo + "/commit/" + payload.SHA
+	info.HasUpdate = commitNewer(version.Commit, payload.SHA)
+	return info
+}
+
+// commitNewer 判断远端提交是否比本地构建提交更新。
+// 本地构建未注入 SHA（dev/空）时不提示，避免开发构建误报。
+// 支持短 SHA 与完整 SHA 互相匹配。
+func commitNewer(current, latest string) bool {
+	current = strings.ToLower(strings.TrimSpace(current))
+	latest = strings.ToLower(strings.TrimSpace(latest))
+	if !isHexSHA(current) || !isHexSHA(latest) || len(current) < 7 || len(latest) < 7 {
+		return false
+	}
+	if len(current) > len(latest) {
+		current, latest = latest, current
+	}
+	return !strings.HasPrefix(latest, current)
+}
+
+func isHexSHA(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		ok := r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func compareVersion(a, b [3]int) int {

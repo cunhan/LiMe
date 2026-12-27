@@ -2,12 +2,15 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"lime/internal/store"
+	"lime/internal/version"
 )
 
 func TestVersionNewer(t *testing.T) {
@@ -164,5 +167,114 @@ func TestWebUpdateCheckColdCacheReturnsImmediately(t *testing.T) {
 	}
 	if got.Current == "" || got.Latest != "" {
 		t.Fatalf("cold response = %+v", got)
+	}
+}
+
+func TestUpdateRepo(t *testing.T) {
+	t.Setenv(updateRepoEnv, "")
+	if got := updateRepo(); got != defaultUpdateRepo {
+		t.Fatalf("default repo = %q, want %q", got, defaultUpdateRepo)
+	}
+	t.Setenv(updateRepoEnv, "  foo/Bar-1  ")
+	if got := updateRepo(); got != "foo/Bar-1" {
+		t.Fatalf("override repo = %q, want foo/Bar-1", got)
+	}
+	for _, bad := range []string{"foo", "foo/bar/baz", "foo/../bar", "foo/bar?x=1", "https://api.github.com/repos/foo/bar"} {
+		t.Setenv(updateRepoEnv, bad)
+		if got := updateRepo(); got != defaultUpdateRepo {
+			t.Fatalf("invalid repo %q accepted as %q", bad, got)
+		}
+	}
+}
+
+func TestCommitNewer(t *testing.T) {
+	shaA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	shaB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	cases := []struct {
+		current, latest string
+		want            bool
+	}{
+		{shaA, shaA, false},
+		{shaA, shaB, true},
+		{"aaaaaaa", shaA, false},
+		{shaA, "aaaaaaa", false},
+		{"dev", shaB, false},
+		{"", shaB, false},
+		{shaA, "not-a-sha", false},
+	}
+	for _, c := range cases {
+		if got := commitNewer(c.current, c.latest); got != c.want {
+			t.Errorf("commitNewer(%q, %q) = %v, want %v", c.current, c.latest, got, c.want)
+		}
+	}
+}
+
+type updateRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f updateRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestFetchLatestReleaseRepoAndModes(t *testing.T) {
+	resetUpdateCache()
+	t.Cleanup(resetUpdateCache)
+	t.Setenv(updateRepoEnv, "")
+
+	origClient := updateCheckHTTPClient
+	origVersion := version.Version
+	origCommit := version.Commit
+	t.Cleanup(func() {
+		updateCheckHTTPClient = origClient
+		version.Version = origVersion
+		version.Commit = origCommit
+	})
+
+	var gotPath string
+	setResponse := func(body string) {
+		updateCheckHTTPClient = &http.Client{Transport: updateRoundTrip(func(r *http.Request) (*http.Response, error) {
+			gotPath = r.URL.Path
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		})}
+	}
+	h := &Handler{}
+
+	// 发布版查 tags，比对语义版本，默认指向自己的仓库。
+	version.Version = "v1.0.0"
+	setResponse(`[{"name":"v1.0.1"},{"name":"v0.9.9"}]`)
+	info := h.fetchLatestRelease()
+	if gotPath != "/repos/cunhan/LiMe/tags" {
+		t.Fatalf("release path = %q", gotPath)
+	}
+	if !info.HasUpdate || info.Latest != "v1.0.1" || info.URL != "https://github.com/cunhan/LiMe/releases/tag/v1.0.1" {
+		t.Fatalf("release info = %+v", info)
+	}
+
+	// edge 构建查 main 最新 commit，比对构建 SHA。
+	version.Version = "edge"
+	version.Commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	setResponse(`{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`)
+	info = h.fetchLatestRelease()
+	if gotPath != "/repos/cunhan/LiMe/commits/main" {
+		t.Fatalf("edge path = %q", gotPath)
+	}
+	if !info.HasUpdate || info.Latest != "main@bbbbbbb" || info.URL != "https://github.com/cunhan/LiMe/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Fatalf("edge info = %+v", info)
+	}
+
+	setResponse(`{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`)
+	info = h.fetchLatestRelease()
+	if info.HasUpdate {
+		t.Fatalf("same commit should not report update: %+v", info)
+	}
+
+	// 自定义仓库生效。
+	t.Setenv(updateRepoEnv, "myorg/MyRepo")
+	setResponse(`{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`)
+	info = h.fetchLatestRelease()
+	if gotPath != "/repos/myorg/MyRepo/commits/main" || info.URL != "https://github.com/myorg/MyRepo/commit/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Fatalf("custom repo: path=%q info=%+v", gotPath, info)
 	}
 }
