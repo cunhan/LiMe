@@ -13,12 +13,12 @@ import (
 )
 
 // MigrateLegacyImages 启动时一次性把历史图片迁移到最终存储位置：
-// 先前落在季目录里的季海报搬到剧集根目录（与 Emby 及扫描器一致）；
+// 先前落在季目录里的剧集海报/背景/季海报搬到剧集根目录（与 Emby 及扫描器一致）；
 // data/images 缓存图复制为与 Emby 共用的文件名并改库路径为 media:；
 // 单集剧照查 TMDB 转为 tmdb: 按需链接，不再占用磁盘。
 // 迁移幂等，失败条目保留旧引用，不删除任何源文件；全部成功后才清理无引用旧缓存。
 func (s *Scraper) MigrateLegacyImages(ctx context.Context) error {
-	if err := s.relocateSeasonPosters(ctx); err != nil {
+	if err := s.relocateSeriesMediaImages(ctx); err != nil {
 		return err
 	}
 	refs, err := s.db.LegacyImageRefs()
@@ -111,58 +111,83 @@ func (s *Scraper) MigrateLegacyImages(ctx context.Context) error {
 	return nil
 }
 
-// relocateSeasonPosters 把历史上写进季目录的 seasonNN-poster 搬回剧集根目录。
-// 与 Emby 的季海报存放规则一致，也让扫描器能从剧目录读到同名本地季海报。
-// 幂等：目标目录相同则跳过；旧文件仍被其他条目引用时保留。
-func (s *Scraper) relocateSeasonPosters(ctx context.Context) error {
-	refs, err := s.db.SeasonMediaImageRefs()
+// relocateSeriesMediaImages 把历史上写进季目录的剧集/季图片搬回剧集根目录。
+// 包含剧集海报/背景/Logo 与季海报：与 Emby 存放规则一致，也让扫描器能从
+// 剧目录读到同名本地图。按旧文件批量重定位所有引用（含套用季目录 fanart.jpg
+// 的单集背景），避免出现悬空引用。幂等：目标目录相同跳过；目标文件已存在不覆盖。
+func (s *Scraper) relocateSeriesMediaImages(ctx context.Context) error {
+	refs, err := s.db.SeriesMediaImageRefs()
 	if err != nil || len(refs) == 0 {
 		return err
 	}
-	moved, failed := 0, 0
+	type relocation struct{ src, dest string }
+	seen := make(map[string]bool, len(refs))
+	var plan []relocation
 	for _, ref := range refs {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
 		full := mediaimage.FullPath(ref.Path)
-		name := filepath.Base(full)
-		if !strings.HasPrefix(name, "season") || !strings.Contains(name, "-poster.") {
+		if full == "" {
 			continue
 		}
 		it, err := s.db.GetItem(ref.ItemID)
 		if err != nil {
-			failed++
 			continue
 		}
-		parent := it.ParentID
-		if parent == "" {
-			parent = it.SeriesID
+		seriesID := it.ID
+		if it.Type == store.TypeSeason {
+			seriesID = it.ParentID
+			if seriesID == "" {
+				seriesID = it.SeriesID
+			}
 		}
-		dir, ok := s.db.SeriesMediaDir(parent)
+		dir, ok := s.db.SeriesMediaDir(seriesID)
 		if !ok || !s.mediaDirAllowed(dir) {
-			failed++
 			continue
 		}
 		if filepath.Clean(filepath.Dir(full)) == filepath.Clean(dir) {
 			continue
 		}
-		dest := filepath.Join(dir, name)
-		if err := copyFileAtomic(full, dest); err != nil {
-			s.log.Warn("relocate season poster failed", "item", it.ID, "src", full, "dest", dest, "err", err)
+		dest := filepath.Join(dir, filepath.Base(full))
+		key := full + "\x00" + dest
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		plan = append(plan, relocation{full, dest})
+	}
+	moved, failed := 0, 0
+	for _, p := range plan {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, serr := os.Stat(p.dest); serr != nil {
+			if err := copyFileAtomic(p.src, p.dest); err != nil {
+				s.log.Warn("relocate series image failed", "src", p.src, "dest", p.dest, "err", err)
+				failed++
+				continue
+			}
+		}
+		allRefs, err := s.db.MediaImageRefsByPath(mediaimage.Encode(p.src))
+		if err != nil {
 			failed++
 			continue
 		}
-		if err := s.db.SetItemImageColumn(it.ID, ref.Column, mediaimage.Encode(dest)); err != nil {
-			failed++
-			continue
+		updateOK := true
+		for _, ref := range allRefs {
+			if err := s.db.SetItemImageColumn(ref.ItemID, ref.Column, mediaimage.Encode(p.dest)); err != nil {
+				failed++
+				updateOK = false
+				break
+			}
 		}
-		if n, err := s.db.CountPosterRefs(ref.Path); err == nil && n == 0 {
-			_ = os.Remove(full)
+		if updateOK {
+			if remain, err := s.db.MediaImageRefsByPath(mediaimage.Encode(p.src)); err == nil && len(remain) == 0 {
+				_ = os.Remove(p.src)
+			}
 		}
 		moved++
 	}
 	if moved > 0 || failed > 0 {
-		s.log.Info("relocate season posters done", "moved", moved, "failed", failed)
+		s.log.Info("relocate series media images done", "moved", moved, "failed", failed)
 	}
 	return nil
 }

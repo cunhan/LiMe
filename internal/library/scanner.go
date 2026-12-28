@@ -1591,8 +1591,14 @@ func (s *Scanner) parseEntry(f fileRef, libKind string) (entry, error) {
 		}
 	}
 	// 图片不依赖 NFO：有些目录只有 poster.jpg/fanart.jpg，或者 NFO 叫别的名字。
+	// 单集只认 <单集文件名> 专属剧照/背景，避免把季目录通用的 poster.jpg/fanart.jpg
+	// 套给每一集（既共用一张竖图，又会以 local: 阻止 TMDB 剧照回填）。
 	poster := local.PosterFile(dir, stem)
 	backdrop := local.BackdropFile(dir, stem)
+	if meta.IsEpisode {
+		poster = local.EpisodePosterFile(dir, stem)
+		backdrop = local.EpisodeBackdropFile(dir, stem)
+	}
 	clearlogo := local.ClearLogoFile(dir, stem)
 
 	return entry{

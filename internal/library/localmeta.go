@@ -4,20 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"lime/internal/mediaimage"
 	"lime/internal/nfo"
 	"lime/internal/store"
-)
-
-// 资源站整季目录：Show.S02.2021.Complete.1080p...。
-// 只认被分隔符包住的独立 Sxx，不能匹配 S02E01 里的 S02。
-var (
-	reSeasonTokenDir = regexp.MustCompile(`(?i)(?:^|[.\s_\-])S\d{1,2}(?:[.\s_\-]|$)`)
-	// 标题目录（如「某剧 S01 (2020) {tmdb-1}」）不是季目录。
-	reTitleYearDir = regexp.MustCompile(`\s*\(\d{4}\)\s*(?:\{tmdb(?:id)?-\d+\})?\s*$`)
 )
 
 // 本地元数据/图片文件的识别规则。实时监控和快速扫描共用：
@@ -65,6 +57,7 @@ func localMetaSig(dir string) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
+	count := 0
 	for _, e := range entries {
 		if e.IsDir() || !isLocalMetaFile(e.Name()) {
 			continue
@@ -80,59 +73,24 @@ func localMetaSig(dir string) (string, error) {
 		b.WriteByte('|')
 		b.WriteString(strconv.FormatInt(info.Size(), 10))
 		b.WriteByte(';')
+		count++
 	}
-	if b.Len() == 0 {
+	if count == 0 {
 		return "", nil
 	}
-	return strconv.FormatUint(store.PathHash(b.String()), 16), nil
+	// v2：单集不再套用目录通用 poster.jpg/fanart.jpg。签名版本变化一次，
+	// 让存量目录在下次增量扫描时重解析，清掉误收录的 local: 单集图。
+	return strconv.FormatUint(store.PathHash("v2|"+b.String()), 16), nil
 }
 
 // seriesRootDir 判断目录是不是季目录；是的话返回剧集根目录。
-// 单集直接放在剧集根目录时返回自身。
+// 规则与刮削/媒体目录推导统一在 mediaimage，避免写图与读图判定不一致。
 func seriesRootDir(dir string) string {
-	if isSeasonDirName(filepath.Base(dir)) {
-		return filepath.Dir(dir)
-	}
-	return dir
+	return mediaimage.SeriesRootDir(dir)
 }
 
 func isSeasonDirName(name string) bool {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	if lower == "" {
-		return false
-	}
-	if lower == "specials" || lower == "special" || lower == "sp" ||
-		strings.Contains(lower, "特别篇") || strings.Contains(lower, "特别节目") {
-		return true
-	}
-	if strings.HasPrefix(lower, "season") {
-		rest := strings.TrimSpace(strings.TrimPrefix(lower, "season"))
-		if rest == "" || allDigits(rest) {
-			return true
-		}
-	}
-	// S01 / S1 这种写法：S 后面全是数字。
-	if len(lower) > 1 && lower[0] == 's' && allDigits(lower[1:]) {
-		return true
-	}
-	// 资源站整季目录名里带独立 Sxx，例如 Show.S02.2021.Complete.1080p。
-	// 标题目录（结尾带 (YYYY)）即使片名里含 Sxx 也不当季目录。
-	if reSeasonTokenDir.MatchString(lower) && !reTitleYearDir.MatchString(lower) {
-		return true
-	}
-	return strings.Contains(lower, "第") && strings.Contains(lower, "季")
-}
-
-func allDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
+	return mediaimage.IsSeasonDirName(name)
 }
 
 // seasonPosterStems 返回本地季海报的命名前缀：第 0 季是特别篇。

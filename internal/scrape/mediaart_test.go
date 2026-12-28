@@ -344,6 +344,107 @@ func TestRelocateSeasonPostersToSeriesDir(t *testing.T) {
 	}
 }
 
+// 非标准季目录（无 tvshow.nfo、目录名带独立 Sxx）+ 剧集海报/背景也落在季目录，
+// 对应《女友的朋友》这类的存量修复：一致识别剧目录根并搬迁所有剧集/季图片。
+func TestRelocateSeriesImagesFromNonStandardSeasonDir(t *testing.T) {
+	s, db, _ := newMediaArtTestScraper(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	root := filepath.Join(s.cfg.DataDir, "strm")
+	seriesDir := filepath.Join(root, "女友的朋友 (2026) {tmdbid-336654}")
+	seasonDir := filepath.Join(seriesDir,
+		"[Tsukigakirei] Kanojo no Tomodachi S01 [WebRip 1080P HEVC-10bit AAC][CHS_JPN&CHT_JPN][Uncencored]")
+	if err := os.MkdirAll(seasonDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&store.Item{
+		ID: "s1", LibraryID: "lib", ParentID: "lib", Type: store.TypeSeries,
+		Name: "女友的朋友", TmdbID: "336654",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	season := &store.Item{
+		ID: "se1", LibraryID: "lib", ParentID: "s1", SeriesID: "s1",
+		Type: store.TypeSeason, IndexNumber: 1,
+	}
+	if err := db.UpsertItem(season); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&store.Item{
+		ID: "e1", LibraryID: "lib", ParentID: "se1", SeriesID: "s1", SeasonID: "se1",
+		Type: store.TypeEpisode, ParentIndexNumber: 1, IndexNumber: 1,
+		BackdropPath: mediaimage.Encode(filepath.Join(seasonDir, "fanart.jpg")),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO media_sources (id,item_id,strm_path,url,updated_at)
+		VALUES ('src-gf','e1',?,'http://example.invalid',?)`,
+		filepath.ToSlash(filepath.Join(seasonDir, "e1.strm")), time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	oldPoster := filepath.Join(seasonDir, "poster.jpg")
+	oldFanart := filepath.Join(seasonDir, "fanart.jpg")
+	oldSeason := filepath.Join(seasonDir, "season01-poster.jpg")
+	for _, f := range []struct{ name, body string }{
+		{oldPoster, "SERIES-POSTER"}, {oldFanart, "FANART"}, {oldSeason, "SEASON-POSTER"},
+	} {
+		if err := os.WriteFile(f.name, []byte(f.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	series, err := db.GetItem("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	series.ImagePath = mediaimage.Encode(oldPoster)
+	series.BackdropPath = mediaimage.Encode(oldFanart)
+	if err := db.UpsertItem(series); err != nil {
+		t.Fatal(err)
+	}
+	season.ImagePath = mediaimage.Encode(oldSeason)
+	season.BackdropPath = mediaimage.Encode(oldFanart)
+	if err := db.UpsertItem(season); err != nil {
+		t.Fatal(err)
+	}
+	if dir, ok := db.SeriesMediaDir("s1"); !ok || dir != seriesDir {
+		t.Fatalf("SeriesMediaDir = %q, %v, want %q", dir, ok, seriesDir)
+	}
+	if err := s.MigrateLegacyImages(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	checks := []struct {
+		id, column, name, body string
+	}{
+		{"s1", "image_path", "poster.jpg", "SERIES-POSTER"},
+		{"s1", "backdrop_path", "fanart.jpg", "FANART"},
+		{"se1", "image_path", "season01-poster.jpg", "SEASON-POSTER"},
+		{"se1", "backdrop_path", "fanart.jpg", "FANART"},
+		{"e1", "backdrop_path", "fanart.jpg", "FANART"},
+	}
+	for _, c := range checks {
+		it, err := db.GetItem(c.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := it.ImagePath
+		if c.column == "backdrop_path" {
+			got = it.BackdropPath
+		}
+		want := mediaimage.Encode(filepath.Join(seriesDir, c.name))
+		if got != want {
+			t.Errorf("%s.%s = %q, want %q", c.id, c.column, got, want)
+		}
+		if data, err := os.ReadFile(mediaimage.FullPath(want)); err != nil || string(data) != c.body {
+			t.Errorf("%s content = %q, err=%v", c.name, data, err)
+		}
+	}
+	for _, old := range []string{oldPoster, oldFanart, oldSeason} {
+		if _, err := os.Stat(old); !os.IsNotExist(err) {
+			t.Errorf("old season image should be removed: %s (%v)", old, err)
+		}
+	}
+}
+
 func TestReconcileMediaRefsClearsDeletedFiles(t *testing.T) {
 	s, db, mediaDir := newMediaArtTestScraper(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)

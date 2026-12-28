@@ -12,7 +12,16 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
+)
+
+// 资源站整季目录：Show.S02.2021.Complete.1080p... 或 [Group] Show S01 [1080p]。
+// 只认被分隔符包住的独立 Sxx，不能匹配 S02E01 里的 S02。
+var (
+	reSeasonTokenDir = regexp.MustCompile(`(?i)(?:^|[.\s_\-\[\]])S\d{1,2}(?:[.\s_\-\[\]]|$)`)
+	// 标题目录（如「某剧 S01 (2020) {tmdb-1}」）不是季目录。
+	reTitleYearDir = regexp.MustCompile(`\s*\(\d{4}\)\s*(?:\{tmdb(?:id)?-\d+\})?\s*$`)
 )
 
 const (
@@ -134,7 +143,9 @@ func seasonNumber(s string) int {
 	return n
 }
 
-// IsSeasonDirName 判断目录名是否是常见季目录（与扫描器的判定保持一致）。
+// IsSeasonDirName 判断目录名是否是常见季目录。
+// 扫描器、媒体目录推导、刮削图片落盘共用这一套规则，避免同一目录一处认季目录、
+// 另一处认剧目录，把海报写错位置。
 func IsSeasonDirName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if lower == "" {
@@ -150,10 +161,16 @@ func IsSeasonDirName(name string) bool {
 			return true
 		}
 	}
+	// S01 / S1 这种写法：S 后面全是数字。
 	if len(lower) > 1 && lower[0] == 's' && allDigits(lower[1:]) {
 		return true
 	}
-	return false
+	// 资源站整季目录名里带独立 Sxx（含 [Group] Show S01 [1080p] 这类方括号分隔）。
+	// 标题目录（结尾带 (YYYY)）即使片名里含 Sxx 也不当季目录。
+	if reSeasonTokenDir.MatchString(lower) && !reTitleYearDir.MatchString(lower) {
+		return true
+	}
+	return strings.Contains(lower, "第") && strings.Contains(lower, "季")
 }
 
 func allDigits(s string) bool {

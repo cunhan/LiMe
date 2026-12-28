@@ -62,3 +62,33 @@ func TestEncodeFullPathAndFileName(t *testing.T) {
 		}
 	}
 }
+
+func TestSeasonDirNamesMatchScanner(t *testing.T) {
+	yes := []string{
+		"Season 1", "S01", "S1", "Specials", "第 1 季",
+		"Show.S02.2021.Complete.1080p",
+		"[Tsukigakirei] Kanojo no Tomodachi S01 [WebRip 1080P HEVC-10bit AAC][CHS_JPN&CHT_JPN][Uncencored]",
+		"Show.S01[WebRip]",
+	}
+	no := []string{
+		"女友的朋友 (2026) {tmdbid-336654}",
+		"从0位居民开始的边境领主大人 (2026) {tmdbid-296437}",
+		"某剧 S01 (2020) {tmdb-123}",
+		"22／7 (2020) {tmdbid-93875}",
+	}
+	for _, name := range yes {
+		if !IsSeasonDirName(name) {
+			t.Errorf("IsSeasonDirName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range no {
+		if IsSeasonDirName(name) {
+			t.Errorf("IsSeasonDirName(%q) = true, want false", name)
+		}
+	}
+	root := filepath.Join(string(filepath.Separator), "my-strm", "电视剧", "日漫", "女友的朋友 (2026) {tmdbid-336654}")
+	season := filepath.Join(root, yes[6])
+	if got := SeriesRootDir(season); got != root {
+		t.Fatalf("SeriesRootDir(%q) = %q, want %q", season, got, root)
+	}
+}

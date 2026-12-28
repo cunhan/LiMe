@@ -523,6 +523,26 @@ func (m *Metadata) PosterFile(dir, stem string) string {
 	)
 }
 
+// EpisodePosterFile 返回单集专属的本地剧照。
+// 只认 NFO 声明和 <单集文件名> 专属命名，不回退到目录通用 poster.jpg / folder.jpg /
+// cover.jpg / thumb.jpg：那些是剧集或季的海报，套给每集会让所有单集共用一张竖版海报，
+// 并且 local: 保护会阻止 TMDB 剧照回填。
+func (m *Metadata) EpisodePosterFile(dir, stem string) string {
+	if m != nil {
+		if p := localFile(dir, m.Poster); p != "" {
+			return p
+		}
+		if p := localFile(dir, m.Thumb); p != "" {
+			return p
+		}
+	}
+	return firstFile(dir,
+		stem+"-poster.jpg", stem+"-poster.jpeg", stem+"-poster.png", stem+"-poster.webp",
+		stem+"-thumb.jpg", stem+"-thumb.jpeg", stem+"-thumb.png", stem+"-thumb.webp",
+		stem+".jpg", stem+".jpeg", stem+".png", stem+".webp",
+	)
+}
+
 // BackdropFile 返回本地背景图的绝对路径。
 func (m *Metadata) BackdropFile(dir, stem string) string {
 	if m != nil {
@@ -535,6 +555,19 @@ func (m *Metadata) BackdropFile(dir, stem string) string {
 		"backdrop.jpg", "backdrop.png",
 		stem+"-fanart.jpg", stem+"-fanart.png",
 		"background.jpg", "background.png",
+	)
+}
+
+// EpisodeBackdropFile 返回单集专属的本地背景，不回退到目录通用 fanart.jpg / backdrop.jpg。
+func (m *Metadata) EpisodeBackdropFile(dir, stem string) string {
+	if m != nil {
+		if p := localFile(dir, m.Fanart); p != "" {
+			return p
+		}
+	}
+	return firstFile(dir,
+		stem+"-backdrop.jpg", stem+"-backdrop.jpeg", stem+"-backdrop.png", stem+"-backdrop.webp",
+		stem+"-fanart.jpg", stem+"-fanart.jpeg", stem+"-fanart.png", stem+"-fanart.webp",
 	)
 }
 

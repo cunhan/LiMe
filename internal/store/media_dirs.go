@@ -100,11 +100,17 @@ func (d *DB) MediaDirForItem(it *Item) (string, bool) {
 	return "", false
 }
 
-// SeasonMediaImageRefs 返回季条目上指向媒体目录的海报引用，
-// 供启动时把历史落在季目录里的季海报搬到剧集根目录。
-func (d *DB) SeasonMediaImageRefs() ([]ImageRef, error) {
+// SeriesMediaImageRefs 返回剧集/季条目上指向媒体目录的图片引用，
+// 供启动时把历史落在季目录里的剧集海报/背景/季海报搬到剧集根目录。
+func (d *DB) SeriesMediaImageRefs() ([]ImageRef, error) {
 	rows, err := d.Query(`SELECT id, 'image_path', image_path FROM items
-		WHERE type = 'Season' AND image_path LIKE 'media:%'`)
+		WHERE type IN ('Series', 'Season') AND image_path LIKE 'media:%'
+		UNION ALL
+		SELECT id, 'backdrop_path', backdrop_path FROM items
+		WHERE type IN ('Series', 'Season') AND backdrop_path LIKE 'media:%'
+		UNION ALL
+		SELECT id, 'logo_path', logo_path FROM items
+		WHERE type IN ('Series', 'Season') AND logo_path LIKE 'media:%'`)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +124,27 @@ func (d *DB) SeasonMediaImageRefs() ([]ImageRef, error) {
 		if mediaimage.IsMedia(ref.Path) {
 			out = append(out, ref)
 		}
+	}
+	return out, rows.Err()
+}
+
+// MediaImageRefsByPath 返回三个图片字段中仍引用 rel 的所有条目字段，
+// 供搬迁季目录图片时同步更新单集等连带引用，并安全清理旧文件。
+func (d *DB) MediaImageRefsByPath(rel string) ([]ImageRef, error) {
+	rows, err := d.Query(`SELECT id, 'image_path', image_path FROM items WHERE image_path = ?
+		UNION ALL SELECT id, 'backdrop_path', backdrop_path FROM items WHERE backdrop_path = ?
+		UNION ALL SELECT id, 'logo_path', logo_path FROM items WHERE logo_path = ?`, rel, rel, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ImageRef
+	for rows.Next() {
+		var ref ImageRef
+		if err := rows.Scan(&ref.ItemID, &ref.Column, &ref.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, ref)
 	}
 	return out, rows.Err()
 }

@@ -139,6 +139,39 @@ func TestEpisodeThumbPosterFile(t *testing.T) {
 	}
 }
 
+func TestEpisodePosterIgnoresDirectoryGenericArt(t *testing.T) {
+	dir := t.TempDir()
+	stem := "Kanojo no Tomodachi - 01"
+	// 季目录里的通用图只能给剧/季用，不能套到每一集。
+	for _, name := range []string{"poster.jpg", "fanart.jpg", "folder.jpg", "cover.jpg", "thumb.jpg", "backdrop.jpg"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var m *Metadata
+	if got := m.EpisodePosterFile(dir, stem); got != "" {
+		t.Fatalf("episode poster should ignore generic art, got %q", got)
+	}
+	if got := m.EpisodeBackdropFile(dir, stem); got != "" {
+		t.Fatalf("episode backdrop should ignore generic art, got %q", got)
+	}
+	// 单集专属图仍正常识别。
+	ep := filepath.Join(dir, stem+"-thumb.jpg")
+	if err := os.WriteFile(ep, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.EpisodePosterFile(dir, stem); got != ep {
+		t.Fatalf("episode poster = %q, want %q", got, ep)
+	}
+	bd := filepath.Join(dir, stem+"-backdrop.jpg")
+	if err := os.WriteFile(bd, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.EpisodeBackdropFile(dir, stem); got != bd {
+		t.Fatalf("episode backdrop = %q, want %q", got, bd)
+	}
+}
+
 func TestLoadMissing(t *testing.T) {
 	if m, err := Load(t.TempDir(), "nope"); m != nil || err != nil {
 		t.Fatalf("expected nil,nil, got %+v, %v", m, err)
