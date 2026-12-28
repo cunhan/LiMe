@@ -115,6 +115,30 @@ func TestPosterFallbackWithoutNFO(t *testing.T) {
 	}
 }
 
+// Emby / tinyMediaManager 的单集剧照常见命名是 <strm stem>-thumb.jpg，
+// 即使同目录有通用 poster.jpg（季海报），单集也应优先用自己专属的剧照。
+func TestEpisodeThumbPosterFile(t *testing.T) {
+	dir := t.TempDir()
+	stem := "[LoliHouse] 22／7 - 01 [BDRip 1080p HEVC-10bit FLAC AAC]"
+	thumb := filepath.Join(dir, stem+"-thumb.jpg")
+	for _, name := range []string{"poster.jpg", stem + "-thumb.jpg"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var m *Metadata
+	if got := m.PosterFile(dir, stem); got != thumb {
+		t.Fatalf("episode poster = %q, want %q", got, thumb)
+	}
+	// 显式 -poster 比 -thumb 更优先。
+	if err := os.WriteFile(filepath.Join(dir, stem+"-poster.jpg"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.PosterFile(dir, stem); got != filepath.Join(dir, stem+"-poster.jpg") {
+		t.Fatalf("episode poster with -poster = %q", got)
+	}
+}
+
 func TestLoadMissing(t *testing.T) {
 	if m, err := Load(t.TempDir(), "nope"); m != nil || err != nil {
 		t.Fatalf("expected nil,nil, got %+v, %v", m, err)

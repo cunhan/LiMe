@@ -512,7 +512,9 @@ func (m *Metadata) PosterFile(dir, stem string) string {
 		}
 	}
 	return firstFile(dir,
-		stem+"-poster.jpg", stem+"-poster.png",
+		stem+"-poster.jpg", stem+"-poster.jpeg", stem+"-poster.png", stem+"-poster.webp",
+		// Emby / tinyMediaManager 的单集剧照命名：<strm stem>-thumb.jpg。
+		stem+"-thumb.jpg", stem+"-thumb.jpeg", stem+"-thumb.png", stem+"-thumb.webp",
 		"poster.jpg", "poster.png",
 		"folder.jpg", "folder.png",
 		"cover.jpg", "cover.png",

@@ -146,3 +146,54 @@ func TestUpsertPreservesLocalLogo(t *testing.T) {
 		t.Fatalf("deleted local logo not cleared: %q", got.LogoPath)
 	}
 }
+
+// 本地海报/单集剧照（local:）是权威来源，TMDB 刮削和剧照回填都不能覆盖；
+// 手动上传/迁移使用的 SetItemImage 仍可直接改。
+func TestLocalImageNotOverwrittenByScrape(t *testing.T) {
+	db := newTestDB(t)
+	lib, err := db.UpsertLibrary("剧集", "/strm", "tvshows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	localPoster := "local:/strm/show/ep-thumb.jpg"
+	if err := db.UpsertItem(&Item{
+		ID: "e1", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeEpisode,
+		Name: "E1", ImagePath: localPoster,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertItem(&Item{
+		ID: "e2", LibraryID: lib.ID, ParentID: lib.ID, Type: TypeEpisode,
+		Name: "E2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.UpdateItemMetadata("e1", MetadataUpdate{ImagePath: "media:/strm/show/poster.jpg"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateEpisodeMetadataMany([]EpisodeMetadataUpdate{
+		{ID: "e1", ImagePath: "tmdb:w185/still.jpg"},
+		{ID: "e2", ImagePath: "tmdb:w185/still.jpg"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateItemImage("e1", "tmdb:w185/still.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := db.GetItem("e1")
+	if got.ImagePath != localPoster {
+		t.Fatalf("local episode still overwritten: %q", got.ImagePath)
+	}
+	got2, _ := db.GetItem("e2")
+	if got2.ImagePath != "tmdb:w185/still.jpg" {
+		t.Fatalf("empty episode still not updated: %q", got2.ImagePath)
+	}
+	if err := db.SetItemImage("e1", "Primary", "images/uploaded.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = db.GetItem("e1")
+	if got.ImagePath != "images/uploaded.jpg" {
+		t.Fatalf("manual upload blocked: %q", got.ImagePath)
+	}
+}

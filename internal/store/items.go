@@ -259,7 +259,7 @@ UPDATE items SET
   production_year  = CASE WHEN ? > 0 THEN ? ELSE production_year END,
   community_rating = CASE WHEN ? > 0 THEN ? ELSE community_rating END,
   run_time_ticks   = CASE WHEN ? > 0 THEN ? ELSE run_time_ticks END,
-  image_path       = CASE WHEN ? <> '' THEN ? ELSE image_path END,
+  image_path       = CASE WHEN ? <> '' AND image_path NOT LIKE 'local:%' THEN ? ELSE image_path END,
   backdrop_path    = CASE WHEN ? <> '' THEN ? ELSE backdrop_path END,
   logo_path        = CASE WHEN ? <> '' AND logo_path NOT LIKE 'local:%' THEN ? ELSE logo_path END,
   logo_checked     = CASE WHEN ? THEN 1 ELSE logo_checked END,
@@ -335,7 +335,7 @@ UPDATE items SET
   overview        = CASE WHEN ? <> '' THEN ? ELSE overview END,
   premiere_date   = CASE WHEN ? <> '' THEN ? ELSE premiere_date END,
   run_time_ticks  = CASE WHEN ? > 0 THEN ? ELSE run_time_ticks END,
-  image_path      = CASE WHEN ? <> '' THEN ? ELSE image_path END,
+  image_path      = CASE WHEN ? <> '' AND image_path NOT LIKE 'local:%' THEN ? ELSE image_path END,
   backdrop_path   = CASE WHEN ? <> '' THEN ? ELSE backdrop_path END,
   official_rating = CASE WHEN ? <> '' THEN ? ELSE official_rating END,
   rating_score    = CASE WHEN ? > 0 THEN ? ELSE rating_score END,
@@ -792,11 +792,12 @@ func (d *DB) SeasonIDsForSeries(seriesID string) ([]string, error) {
 }
 
 // UpdateItemImage 只更新图片，不动其他元数据。
+// UpdateItemImage 更新单集剧照链接；local: 本地剧照优先，不被 TMDB 回填覆盖。
 func (d *DB) UpdateItemImage(id, imagePath string) error {
 	if imagePath == "" {
 		return nil
 	}
-	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE id = ?`, imagePath, id)
+	_, err := d.Exec(`UPDATE items SET image_path = ? WHERE id = ? AND image_path NOT LIKE 'local:%'`, imagePath, id)
 	return err
 }
 

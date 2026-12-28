@@ -23,6 +23,7 @@
 - 刮削图片改为与 Emby 共用媒体目录并按需下载剧照：海报/背景/季海报/ClearLogo 写入媒体目录（`poster.jpg` / `fanart.jpg` / `seasonNN-poster.jpg` / `clearlogo.png`，`media:` 前缀保护不被重扫降级），废弃下载到 `data/images`；单集剧照只存 `tmdb:` 链接，客户端请求时才下载到 `image-cache/stills`；启动时一次性迁移历史 `images/` 缓存并清理无引用旧图。
 - 季海报误写入季目录：`MediaDirForItem` 的季条目改为返回剧集根目录（`seasonNN-poster.jpg` 与剧集海报同目录，与 Emby 及本地季海报读取一致），并在启动时把历史落在季目录的 `media:` 季海报搬回剧集根目录。
 - 单集封面切到「TMDB 剧照」后客户端浏览集列表没有剧照下载：此前切换模式只保存设置，需再手动点回填或等每日刮削，数据库中没有 `tmdb:` 链接时客户端拿不到剧照标签。现在开启剧照模式会自动按季回填链接，面板文案同步为「仅记录链接、按需缓存」，并补集列表 DTO → 图片请求触发缓存下载的回归测试。
+- 媒体目录里 Emby/tinyMediaManager 风格的本地单集剧照（`<strm 文件名>-thumb.jpg`）未被收录进数据库：扫描器此前只认 `-poster.jpg` / `thumb.jpg`，漏掉 `-thumb.*`，导致有本地剧照的单集图为空。现在补上 `-thumb.jpg/jpeg/png/webp` 识别，并对 `local:` 图片统一加防覆盖保护，TMDB 刮削与剧照回填不再覆盖本地图。
 
 ## [v1.23.40] - 2026-12-26
 
