@@ -122,14 +122,25 @@ func (s *Scraper) relocateSeriesMediaImages(ctx context.Context) error {
 	}
 	type relocation struct{ src, dest string }
 	seen := make(map[string]bool, len(refs))
+	items := make(map[string]*store.Item, 128)
+	dirs := make(map[string]string, 128)
 	var plan []relocation
 	for _, ref := range refs {
 		full := mediaimage.FullPath(ref.Path)
 		if full == "" {
 			continue
 		}
-		it, err := s.db.GetItem(ref.ItemID)
-		if err != nil {
+		it, ok := items[ref.ItemID]
+		if !ok {
+			var err error
+			it, err = s.db.GetItem(ref.ItemID)
+			if err != nil {
+				items[ref.ItemID] = nil
+				continue
+			}
+			items[ref.ItemID] = it
+		}
+		if it == nil {
 			continue
 		}
 		seriesID := it.ID
@@ -139,8 +150,16 @@ func (s *Scraper) relocateSeriesMediaImages(ctx context.Context) error {
 				seriesID = it.SeriesID
 			}
 		}
-		dir, ok := s.db.SeriesMediaDir(seriesID)
-		if !ok || !s.mediaDirAllowed(dir) {
+		dir, cached := dirs[seriesID]
+		if !cached {
+			var ok bool
+			dir, ok = s.db.SeriesMediaDir(seriesID)
+			if !ok || !s.mediaDirAllowed(dir) {
+				dir = ""
+			}
+			dirs[seriesID] = dir
+		}
+		if dir == "" {
 			continue
 		}
 		if filepath.Clean(filepath.Dir(full)) == filepath.Clean(dir) {

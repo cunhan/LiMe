@@ -335,15 +335,37 @@ func (d *DB) IndexPersonsFromItems(itemIDs []string) (int, error) {
 		part := itemIDs[start:end]
 		// 单集 NFO 里通常没有演员，演员挂在剧级。改动一集时把所属剧集
 		// 一起展开，新增剧集的演员才不会漏索引。
-		marks := placeholders(len(part))
-		where := "items.id IN (" + marks + ") OR items.id IN (" +
-			"SELECT series_id FROM items WHERE id IN (" + marks + ") AND series_id <> '')"
-		args := append(toAnyArgs(part), toAnyArgs(part)...)
-		if err := d.collectPersons(where, args, seen); err != nil {
+		sqlText, args := indexPersonsSQLForItems(part, d.IsPostgres())
+		if err := d.collectPersonRows(sqlText, args, seen); err != nil {
 			return 0, err
 		}
 	}
 	return d.writePersons(seen)
+}
+
+// indexPersonsSQLForItems 生成按条目 ID（含所属剧集）展开演员的 SQL。
+// PostgreSQL 下必须先按主键筛出少量 items 再展开 JSONB：若把 id IN (...)
+// 直接挂在 LATERAL jsonb_array_elements 之后，优化器会选全表 Parallel Seq Scan
+// 并对每一行调用 jsonb_array_elements，20k 条变更分 50 批会反复全表扫描，
+// 足以把启动扫描卡死在演员索引阶段。
+func indexPersonsSQLForItems(part []string, pg bool) (string, []any) {
+	marks := placeholders(len(part))
+	args := append(toAnyArgs(part), toAnyArgs(part)...)
+	if pg {
+		return `
+SELECT DISTINCT TRIM(p.value->>'Name')
+FROM (
+  SELECT people FROM items WHERE id IN (` + marks + `)
+  UNION
+  SELECT s.people FROM items e JOIN items s ON s.id = e.series_id
+    WHERE e.id IN (` + marks + `) AND e.series_id <> ''
+) t, LATERAL jsonb_array_elements(lime_json_array(t.people)) AS p(value)
+WHERE jsonb_typeof(p.value) = 'object'
+  AND TRIM(COALESCE(p.value->>'Name', '')) <> ''`, args
+	}
+	where := "items.id IN (" + marks + ") OR items.id IN (" +
+		"SELECT series_id FROM items WHERE id IN (" + marks + ") AND series_id <> '')"
+	return indexPersonsSQL(where, false), args
 }
 
 func (d *DB) indexPersons(where string, args []any) (int, error) {
@@ -355,12 +377,16 @@ func (d *DB) indexPersons(where string, args []any) (int, error) {
 }
 
 func (d *DB) collectPersons(where string, args []any, seen map[string]PersonImage) error {
+	return d.collectPersonRows(indexPersonsSQL(where, d.IsPostgres()), args, seen)
+}
+
+func indexPersonsSQL(where string, pg bool) string {
 	sqlText := `
 SELECT DISTINCT TRIM(json_extract(p.value, '$.Name'))
 FROM items, json_each(CASE WHEN json_valid(items.people) THEN items.people ELSE '[]' END) p
 WHERE json_type(p.value) = 'object'
   AND TRIM(COALESCE(json_extract(p.value, '$.Name'), '')) <> ''`
-	if d.IsPostgres() {
+	if pg {
 		sqlText = `
 SELECT DISTINCT TRIM(p.value->>'Name')
 FROM items, LATERAL jsonb_array_elements(lime_json_array(items.people)) AS p(value)
@@ -370,7 +396,10 @@ WHERE jsonb_typeof(p.value) = 'object'
 	if where != "" {
 		sqlText += " AND " + where
 	}
+	return sqlText
+}
 
+func (d *DB) collectPersonRows(sqlText string, args []any, seen map[string]PersonImage) error {
 	rows, err := d.Query(sqlText, args...)
 	if err != nil {
 		return err

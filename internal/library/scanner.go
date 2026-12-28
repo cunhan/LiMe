@@ -1119,8 +1119,9 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 		if fast && changedID != "" {
 			changedIDs = append(changedIDs, changedID)
 			// 首次快扫可能几十万条都变化，先提交当前批次再分批展开演员，
-			// 避免 changedIDs 无限增长，也避免和扫描事务抢写锁。
-			if len(changedIDs) >= 20000 {
+			// 避免 changedIDs 无限增长，也避免和扫描事务抢写锁；
+			// 2000 一批让主循环更常被唤醒，不会让 worker 长时间堵在 results 上。
+			if len(changedIDs) >= 2000 {
 				commit()
 				if _, err := s.db.IndexPersonsFromItems(changedIDs); err != nil {
 					s.log.Warn("index persons batch", "library", lib.Name, "err", err)

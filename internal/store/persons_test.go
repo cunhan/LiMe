@@ -1,6 +1,34 @@
 package store
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// PG 下按条目 ID 展开演员必须先按主键筛出少量行，再展开 JSONB；
+// 否则优化器会对 items 全表 Parallel Seq Scan 并逐行调用 jsonb_array_elements。
+func TestIndexPersonsSQLForItemsPostgresPrefersKeyLookup(t *testing.T) {
+	pgSQL, args := indexPersonsSQLForItems([]string{"e1", "e2"}, true)
+	if len(args) != 4 {
+		t.Fatalf("args = %d, want 4", len(args))
+	}
+	for _, want := range []string{
+		"SELECT people FROM items WHERE id IN (?,?)",
+		"SELECT s.people FROM items e JOIN items s ON s.id = e.series_id",
+		"LATERAL jsonb_array_elements(lime_json_array(t.people))",
+	} {
+		if !strings.Contains(pgSQL, want) {
+			t.Fatalf("pg sql missing %q:\n%s", want, pgSQL)
+		}
+	}
+	if strings.Contains(pgSQL, "FROM items, LATERAL jsonb_array_elements(lime_json_array(items.people))") {
+		t.Fatalf("pg sql still expands JSONB over full items table:\n%s", pgSQL)
+	}
+	sqliteSQL, sqliteArgs := indexPersonsSQLForItems([]string{"e1", "e2"}, false)
+	if len(sqliteArgs) != 4 || !strings.Contains(sqliteSQL, "json_each") {
+		t.Fatalf("sqlite sql = %s, args = %v", sqliteSQL, sqliteArgs)
+	}
+}
 
 // 修改单集时要把所属剧集的演员一并刷新，否则新增剧的演员永远进不了索引。
 func TestIndexPersonsFromItemsIncludesSeries(t *testing.T) {
