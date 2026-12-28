@@ -152,7 +152,8 @@ ON CONFLICT(id) DO UPDATE SET
   drive_id = excluded.drive_id,
   cloud_file_id = excluded.cloud_file_id,
   sha1_etag = excluded.sha1_etag,
-  size = excluded.size,
+  -- 扫描到的 .strm 通常不带 size（体积由探测写入），不能用 0 覆盖已探测到的体积
+  size = CASE WHEN excluded.size > 0 THEN excluded.size ELSE media_sources.size END,
   container = excluded.container,
   file_name = excluded.file_name,
   version_name = excluded.version_name,

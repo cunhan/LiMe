@@ -130,3 +130,51 @@ WHERE drive_id = ? AND cloud_file_id = ? AND cloud_file_id <> '' AND id <> ?`, "
 		t.Fatalf("delete should use partial index, plan = %s", plan.String())
 	}
 }
+
+// 扫描重新 upsert .strm 片源时 URL 里通常没有 size，不能把探测写入的体积清成 0。
+func TestUpsertMediaSourceKeepsProbedSizeWhenScanSizeUnknown(t *testing.T) {
+	db := newTestDB(t)
+	seedSourceItems(t, db, "e1")
+
+	base := &MediaSource{
+		ID: "src", ItemID: "e1", StrmPath: "/strm/e1.strm",
+		URL: "http://cdn/e1", Cloud: "115", DriveID: "5", CloudFileID: "1",
+	}
+	if err := db.UpsertMediaSource(base); err != nil {
+		t.Fatal(err)
+	}
+	const probed int64 = 3_456_789_012
+	if err := db.SaveProbeSuccess("src", "e1", []MediaStream{{Index: 0, Type: "Video", Codec: "hevc"}}, 100, probed); err != nil {
+		t.Fatal(err)
+	}
+
+	// 重新扫描：size=0、duration=0，但探测状态仍为 done。
+	rescan := *base
+	rescan.Size = 0
+	rescan.DurationTicks = 0
+	if err := db.UpsertMediaSource(&rescan); err != nil {
+		t.Fatal(err)
+	}
+
+	var status string
+	var duration, size int64
+	if err := db.QueryRow(`SELECT probe_status, duration_ticks, size FROM media_sources WHERE id='src'`).
+		Scan(&status, &duration, &size); err != nil {
+		t.Fatal(err)
+	}
+	if status != "done" || duration != 100 || size != probed {
+		t.Fatalf("after rescan: status=%s duration=%d size=%d, want done/100/%d", status, duration, size, probed)
+	}
+
+	// 扫描能拿到新体积时仍然更新。
+	rescan.Size = 4_000_000_000
+	if err := db.UpsertMediaSource(&rescan); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT size FROM media_sources WHERE id='src'`).Scan(&size); err != nil {
+		t.Fatal(err)
+	}
+	if size != 4_000_000_000 {
+		t.Fatalf("size = %d, want updated 4000000000", size)
+	}
+}
