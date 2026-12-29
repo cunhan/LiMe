@@ -754,16 +754,29 @@ func TestPausedOnlyOutsideNightlyWindow(t *testing.T) {
 	if p.schedAllowed(window, day) || !p.schedAllowed(window, night) {
 		t.Fatal("scheduler should respect day/night pause")
 	}
+	// 入队断言按当前本地时刻动态构造窗口，避免依赖 CI 的时区或运行时间。
+	now := time.Now()
+	curMin := now.Hour()*60 + now.Minute()
+	outside := WarmupConfig{Enabled: true, StartMin: (curMin + 180) % 1440, EndMin: (curMin + 360) % 1440}
+	inside := WarmupConfig{Enabled: true, StartMin: (curMin + 1380) % 1440, EndMin: (curMin + 60) % 1440}
 	src := &store.MediaSource{ID: "window-src", URL: "http://example/a.mkv"}
+	p.SetWarmupConfig(outside)
 	if ch := p.Enqueue(src); ch != nil {
-		t.Fatal("daytime pause should reject enqueue")
+		t.Fatal("pause outside window should reject enqueue")
+	}
+	if !p.QueueStats().Paused {
+		t.Fatal("panel should show paused outside window")
+	}
+	p.SetWarmupConfig(inside)
+	if ch := p.Enqueue(src); ch == nil {
+		t.Fatal("pause inside window should accept enqueue")
+	}
+	if p.QueueStats().Paused {
+		t.Fatal("panel should show running inside window")
 	}
 	p.paused.Store(false)
 	if p.pausedNow(day) || p.pausedNow(night) {
 		t.Fatal("unpaused probe should never be paused")
-	}
-	if ch := p.Enqueue(src); ch == nil {
-		t.Fatal("unpaused probe should accept enqueue")
 	}
 
 	// 夜间探测关闭：暂停对全天都生效。
