@@ -564,6 +564,90 @@ DELETE FROM items WHERE library_id = ? AND type = 'Movie'
 	return int(n), nil
 }
 
+// PurgeOrphanEpisodesInLibrary 清理本库里没有任何片源的单集，以及因此变空的季/剧。
+// NFO 季集号变化时（例如从错误的 <episode>2026</episode> 改回正确集号），
+// 旧条目 ID 会与新集号不同，片源被新条目顶掉后旧单集就成了没有片源的空壳。
+// before > 0 时只清理 updated_at < before 的条目，避免增量扫描期间误删
+// 本轮刚建好、片源还没写完的单集；全量扫描传 0 覆盖整库。
+func (d *DB) PurgeOrphanEpisodesInLibrary(libraryID string, before int64, allowEmpty ...bool) (int, error) {
+	allow := len(allowEmpty) > 0 && allowEmpty[0]
+	if !allow {
+		var sources int
+		if err := d.QueryRow(`
+SELECT COUNT(*) FROM media_sources ms
+JOIN items i ON i.id = ms.item_id
+WHERE i.library_id = ?`, libraryID).Scan(&sources); err != nil {
+			return 0, err
+		}
+		if sources == 0 {
+			return 0, nil
+		}
+	}
+
+	cond := `library_id = ? AND type = 'Episode'
+  AND (? = 0 OR updated_at < ?)
+  AND NOT EXISTS (SELECT 1 FROM media_sources ms WHERE ms.item_id = items.id)`
+	args := []any{libraryID, before, before}
+
+	parents := make(map[string]struct{})
+	rows, err := d.Query(`SELECT season_id, series_id FROM items WHERE `+cond, args...)
+	if err != nil {
+		return 0, err
+	}
+	for rows.Next() {
+		var seasonID, seriesID string
+		if err := rows.Scan(&seasonID, &seriesID); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if seasonID != "" {
+			parents[seasonID] = struct{}{}
+		}
+		if seriesID != "" {
+			parents[seriesID] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	res, err := d.Exec(`DELETE FROM items WHERE `+cond, args...)
+	if err != nil {
+		return 0, err
+	}
+	total, _ := res.RowsAffected()
+	if total == 0 {
+		return 0, nil
+	}
+
+	// 只清理本轮孤儿涉及到的父项，不动本来就空的历史条目。
+	for id := range parents {
+		var typ string
+		if err := d.QueryRow(`SELECT type FROM items WHERE id = ?`, id).Scan(&typ); err != nil {
+			continue
+		}
+		switch typ {
+		case TypeSeason:
+			res, err = d.Exec(`DELETE FROM items WHERE id = ? AND NOT EXISTS
+				(SELECT 1 FROM items e WHERE e.parent_id = items.id)`, id)
+		case TypeSeries:
+			res, err = d.Exec(`DELETE FROM items WHERE id = ? AND NOT EXISTS
+				(SELECT 1 FROM items e WHERE e.series_id = items.id AND e.type = 'Episode')`, id)
+		default:
+			continue
+		}
+		if err != nil {
+			return int(total), err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += n
+		}
+	}
+	return int(total), nil
+}
+
 // PurgeOrphanItems 清理没有任何片源的电影/单集，以及因此变空的季和剧。
 // 正常删除由实时监控/扫描负责；这里兜底历史版本留下的空壳。
 // 片源表为空时直接跳过，避免挂载异常时把整库清空。

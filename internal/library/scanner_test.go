@@ -180,19 +180,19 @@ func TestScanSmallLibrary(t *testing.T) {
 // 扁平年份目录：同一部剧跨年份的集数归成一个剧，同目录的不同电影各自独立。
 func TestScanFlatYearDirs(t *testing.T) {
 	root := t.TempDir()
-	for _, f := range []string{
+	for i, f := range []string{
 		filepath.Join("2001", "某剧 第1话.strm"),
 		filepath.Join("2001", "某剧 第2话.strm"),
 		filepath.Join("2002", "某剧 第3话.strm"),
 		filepath.Join("2002", "某剧 第4话.strm"),
 	} {
 		writeStrm(t, filepath.Join(root, f),
-			"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=1&size=10&file_name=x.mp4")
+			fmt.Sprintf("http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=%d&size=10&file_name=x.mp4", i+1))
 	}
 	writeStrm(t, filepath.Join(root, "1990", "甲作品.strm"),
-		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=2&size=10&file_name=a.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=5&size=10&file_name=a.mp4")
 	writeStrm(t, filepath.Join(root, "1990", "乙作品.strm"),
-		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=3&size=10&file_name=b.mp4")
+		"http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=6&size=10&file_name=b.mp4")
 
 	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -1683,5 +1683,60 @@ func TestApplyLocalClearLogo(t *testing.T) {
 	applySeriesLocalMeta(existing, nil, "", "", "")
 	if existing.LogoPath != "images/tmdb.png" {
 		t.Fatalf("existing logo cleared: %q", existing.LogoPath)
+	}
+}
+
+// 第三方工具把 "...e.2026.EP01" 误写成 <episode>2026</episode> 时，
+// 扫描不能生成「第 2026 集」；删掉坏 NFO 重扫后也不应留下旧集空壳。
+func TestYearLikeNFOEpisodeIgnoredAndRescanLeavesNoOrphan(t *testing.T) {
+	root := t.TempDir()
+	showDir := filepath.Join(root, "剧集", "花样少年少女 (2026) {tmdb-254492}")
+	dir := filepath.Join(showDir, "Hanazakari.no.Kimitachi.e.2026.S01.1080p.HULU.WEB-DL")
+	stem := "Hanazakari.no.Kimitachi.e.2026.EP01.1080p.HULU.WEB-DL"
+	strmPath := filepath.Join(dir, stem+".strm")
+	nfoPath := filepath.Join(dir, stem+".nfo")
+	writeStrm(t, strmPath, "http://192.168.50.155:16868/strm/123/drive?drive_id=6&file_id=1&size=10&file_name=a.mp4")
+	if err := os.WriteFile(nfoPath, []byte(`<episodedetails><title>错集</title><season>1</season><episode>2026</episode></episodedetails>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := db.UpsertLibrary("test", root, "tvshows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := New(db, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+
+	episodes := func() []*store.Item {
+		items, _, err := db.QueryItems(store.ItemQuery{LibraryID: lib.ID, Recursive: true, Types: []string{store.TypeEpisode}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items
+	}
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	got := episodes()
+	if len(got) != 1 || got[0].IndexNumber != 1 {
+		t.Fatalf("with bad NFO: episodes=%+v, want one S01E01", got)
+	}
+
+	if err := os.Remove(nfoPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sc.ScanAll(); err != nil {
+		t.Fatal(err)
+	}
+	got = episodes()
+	if len(got) != 1 || got[0].IndexNumber != 1 {
+		t.Fatalf("after deleting NFO: episodes=%+v, want one S01E01", got)
 	}
 }

@@ -1209,7 +1209,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 			s.pruneUnseenSources(lib, known)
 			// 删除后没有其它 STRM 变化（count=0）时也要清空壳；否则本地元数据
 			// 目录删掉最后一个 STRM 后会一直留着有海报、没片源的卡片。
-			s.cleanupOrphanItems(lib)
+			s.cleanupOrphanItems(lib, false, started)
 		}
 	}
 
@@ -1227,7 +1227,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 				} else {
 					s.pruneUnseenSources(lib, known)
 				}
-				s.cleanupOrphanItems(lib)
+				s.cleanupOrphanItems(lib, true, started)
 				s.pruneOutsidePaths(lib)
 			}
 		}
@@ -1255,7 +1255,7 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib *store.Library, fast bool
 	s.setScanPhase("prune")
 	if s.pruneSafe(lib, dbSources, rootErrors, rootFound) {
 		s.pruneStaleItems(lib, started)
-		s.cleanupOrphanItems(lib)
+		s.cleanupOrphanItems(lib, true, started)
 		s.pruneOutsidePaths(lib)
 	}
 
@@ -1366,7 +1366,7 @@ func samePathSet(a, b []string) bool {
 // 片源按 (drive_id, cloud_file_id) 去重，而同一朵云盘文件可能被多个
 // 目录的 STRM 引用；两边条目 ID 不同时，后写入的会顶掉先写入的片源，
 // 另一张卡片就只剩海报和详情页。这里兜底清理，避免一直显示死卡片。
-func (s *Scanner) cleanupOrphanItems(lib *store.Library) {
+func (s *Scanner) cleanupOrphanItems(lib *store.Library, fullScan bool, started int64) {
 	s.setScanPhase("cleanup")
 	// 先把被删条目的 tombstone 迁到重新入库的条目（同云盘文件/番号/TMDB）。
 	if n, err := s.db.ResolveTombstones(); err != nil {
@@ -1389,6 +1389,17 @@ func (s *Scanner) cleanupOrphanItems(lib *store.Library) {
 		s.log.Warn("purge orphan items", "library", lib.Name, "err", err)
 	} else if n > 0 {
 		s.log.Info("orphan items removed", "library", lib.Name, "count", n)
+	}
+	// 单集 NFO 集号变化后旧条目会变成没有片源的空壳；全量扫描清整库，
+	// 增量扫描只清本轮之前就没再更新的旧条目，避免误删正在入库的单集。
+	before := started
+	if fullScan {
+		before = 0
+	}
+	if n, err := s.db.PurgeOrphanEpisodesInLibrary(lib.ID, before, true); err != nil {
+		s.log.Warn("purge orphan episodes", "library", lib.Name, "err", err)
+	} else if n > 0 {
+		s.log.Info("orphan episodes removed", "library", lib.Name, "count", n)
 	}
 }
 
@@ -1544,7 +1555,18 @@ func (s *Scanner) parseEntry(f fileRef, libKind string) (entry, error) {
 		meta.IsEpisode = true
 		meta.Season = local.Season
 		meta.SeasonExplicit = true
-		meta.Episode = local.Episode
+		// 部分第三方工具把文件名里的年份（如 "...e.2026.EP01"）误写成
+		// <episode>2026</episode>，会产生「第 2026 集」这种错条目；
+		// 仅在集号恰好等于剧集年份时退回文件名/目录内序号。
+		if isYearLikeNFOEpisode(local.Episode) &&
+			(meta.Year == local.Episode || pathMeta.Year == local.Episode) {
+			s.log.Warn("ignore year-like NFO episode", "path", f.Path, "nfo_episode", local.Episode)
+			if meta.Episode <= 0 {
+				meta.Episode = dirEpisodeOrdinal(dir, f.Path)
+			}
+		} else {
+			meta.Episode = local.Episode
+		}
 	}
 	// 显式标记为「剧集」的库不允许把识别失败的条目降级成电影：
 	// 沿用同目录 NFO / 路径的季号与集号，统一归入同目录的剧集。
@@ -2140,6 +2162,13 @@ func identityKey(meta strm.Metadata, fallback string) string {
 		return fallback + "#" + strconv.Itoa(meta.Year)
 	}
 	return fallback
+}
+
+// isYearLikeNFOEpisode 判断 NFO 里的集号是不是把四位年份误读成了集号。
+// 长篇动画确实可能有上千集，所以不能简单按大小截断；只在恰好是 1900–2099
+// 且等于剧集年份时才当作误读。
+func isYearLikeNFOEpisode(n int) bool {
+	return n >= 1900 && n <= 2099
 }
 
 // reLooseEpisodeNum 匹配 Erai-raws 等发布组常见的 " - 12 [1080p ...]" 集号写法。
