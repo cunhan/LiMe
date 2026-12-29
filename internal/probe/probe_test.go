@@ -731,3 +731,50 @@ func TestFFprobeResultFormatSizeAndBitrate(t *testing.T) {
 		t.Fatalf("bit_rate = %d", got)
 	}
 }
+
+// 面板「暂停」配合夜间时间窗时只在白天生效：白天不跑探测，
+// 进入夜间窗口自动放行；关掉夜间探测或时间窗为 all 时则是全天彻底暂停。
+func TestPausedOnlyOutsideNightlyWindow(t *testing.T) {
+	day := time.Date(2026, 12, 29, 16, 0, 0, 0, time.Local)
+	night := time.Date(2026, 12, 30, 3, 30, 0, 0, time.Local)
+	window := WarmupConfig{Enabled: true, StartMin: 180, EndMin: 540} // 03:00-09:00
+
+	p := &Prober{
+		enabled:  true,
+		queue:    make(chan probeJob, 4),
+		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		inflight: make(map[string]chan struct{}),
+	}
+	p.paused.Store(true)
+	p.SetWarmupConfig(window)
+
+	if !p.pausedNow(day) || p.pausedNow(night) {
+		t.Fatal("paused + nightly window should pause by day and run at night")
+	}
+	if p.schedAllowed(window, day) || !p.schedAllowed(window, night) {
+		t.Fatal("scheduler should respect day/night pause")
+	}
+	src := &store.MediaSource{ID: "window-src", URL: "http://example/a.mkv"}
+	if ch := p.Enqueue(src); ch != nil {
+		t.Fatal("daytime pause should reject enqueue")
+	}
+	p.paused.Store(false)
+	if p.pausedNow(day) || p.pausedNow(night) {
+		t.Fatal("unpaused probe should never be paused")
+	}
+	if ch := p.Enqueue(src); ch == nil {
+		t.Fatal("unpaused probe should accept enqueue")
+	}
+
+	// 夜间探测关闭：暂停对全天都生效。
+	p.paused.Store(true)
+	p.SetWarmupConfig(WarmupConfig{Enabled: false, StartMin: 180, EndMin: 540})
+	if !p.pausedNow(day) || !p.pausedNow(night) {
+		t.Fatal("paused with nightly disabled should pause all day")
+	}
+	// 时间窗 all 无法区分白天黑夜：暂停同样全天生效。
+	p.SetWarmupConfig(WarmupConfig{Enabled: true, StartMin: -1, EndMin: -1})
+	if !p.pausedNow(day) || !p.pausedNow(night) {
+		t.Fatal("paused with all-day window should pause all day")
+	}
+}

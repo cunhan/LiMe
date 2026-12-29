@@ -341,6 +341,9 @@ func (h *Handler) webTasksActive(w http.ResponseWriter, r *http.Request) {
 				} else {
 					detail = "已暂停 · " + detail
 				}
+				if cfg := h.warmupConfig(); cfg.Enabled && cfg.StartMin >= 0 && cfg.EndMin >= 0 {
+					detail += "（白天暂停，夜间窗口自动运行）"
+				}
 			} else if detail == "" {
 				detail = "没有待探测的片源"
 			}

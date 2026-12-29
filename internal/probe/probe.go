@@ -312,9 +312,10 @@ func (p *Prober) segmentRule(libraryID string) store.LibrarySegmentRule {
 // Enabled 表示 ffprobe 可用且配置打开了探测。
 func (p *Prober) Enabled() bool { return p != nil && p.enabled }
 
-// SetPaused 暂停/恢复片源探测：暂停后不再接受新探测，已排队的探测任务
-// 由 worker 直接跳过（片源仍是待探测，恢复后会重排）。片头片尾分析由
-// segment_extract 独立开关控制，不受这里影响。正在跑的 ffprobe 会等它结束。
+// SetPaused 暂停/恢复片源探测。配合夜间时间窗时，暂停只作用于窗口外：
+// 白天不跑探测，进入夜间窗口自动放行，窗口结束再恢复暂停；关掉夜间探测开关
+// 或把时间窗设为 all 时，暂停则是全天彻底暂停。片头片尾分析由 segment_extract
+// 独立开关控制，不受这里影响。正在跑的 ffprobe 会等它结束。
 func (p *Prober) SetPaused(on bool) {
 	if p == nil {
 		return
@@ -330,6 +331,20 @@ func (p *Prober) SetPaused(on bool) {
 
 // Paused 表示探测是否被面板手动暂停。
 func (p *Prober) Paused() bool { return p != nil && p.paused.Load() }
+
+// pausedNow 判断当前时刻探测是否应暂停。
+// 面板「暂停」+ 夜间探测开启 + 明确时间窗 = 白天暂停、夜间窗口自动运行；
+// 夜间探测关闭或时间窗为 all 时，暂停对全天都生效。
+func (p *Prober) pausedNow(now time.Time) bool {
+	if p == nil || !p.paused.Load() {
+		return false
+	}
+	cfg := p.warmupConfig()
+	if !cfg.Enabled || cfg.StartMin < 0 || cfg.EndMin < 0 {
+		return true
+	}
+	return !cfg.open(now)
+}
 
 // QueueStats 给运维面板展示探测队列的积压与在跑数量。
 type QueueStats struct {
@@ -355,7 +370,7 @@ func (p *Prober) QueueStats() QueueStats {
 		return QueueStats{}
 	}
 	st := QueueStats{
-		Enabled: p.enabled, Paused: p.paused.Load(),
+		Enabled: p.enabled, Paused: p.pausedNow(time.Now()),
 		High: len(p.queue), Critical: len(p.criticalQueue), Low: len(p.lowQueue),
 		Workers: p.workers, LowLimit: p.lowLimit(), Playback: activity.Active(),
 	}
@@ -571,7 +586,7 @@ func (p *Prober) EnqueueLowForce(src *store.MediaSource) <-chan struct{} {
 }
 
 func (p *Prober) enqueueProbe(src *store.MediaSource, q chan probeJob, critical, force bool) <-chan struct{} {
-	if p == nil || !p.enabled || p.paused.Load() || p.stopped() || src == nil {
+	if p == nil || !p.enabled || p.pausedNow(time.Now()) || p.stopped() || src == nil {
 		return nil
 	}
 	// done 缓存永久有效，除非探测成功却没拿到时长（HLS/TS 等）或体积（旧数据）：
@@ -874,7 +889,7 @@ func (p *Prober) runIngestSweep() {
 		return
 	}
 	for {
-		if !p.enabled || p.paused.Load() {
+		if !p.enabled || p.pausedNow(time.Now()) {
 			if !p.sleep(time.Minute) {
 				return
 			}
@@ -958,7 +973,7 @@ func (p *Prober) runRuntimeBackfill() {
 	lastLog := time.Time{}
 	for {
 		cfg := p.warmupConfig()
-		if !cfg.Enabled || p.paused.Load() || !cfg.open(time.Now()) {
+		if !cfg.Enabled || p.pausedNow(time.Now()) || !cfg.open(time.Now()) {
 			if !p.sleep(5 * time.Minute) {
 				return
 			}
@@ -1175,7 +1190,7 @@ func (p *Prober) warmupConfig() WarmupConfig {
 // schedAllowed 表示调度器当前是否应该跑一批：
 // 立即全量忽略夜间开关和时间窗；夜间全量只受时间窗限制；普通夜间探测两者都要满足。
 func (p *Prober) schedAllowed(cfg WarmupConfig, now time.Time) bool {
-	if p == nil || p.paused.Load() {
+	if p == nil || p.pausedNow(now) {
 		return false
 	}
 	if p.FullRequested() {
@@ -1278,7 +1293,7 @@ func (p *Prober) runNightly() {
 // 播放开始时只传很小的 limit（当前是 2），避免一集起播就压几十集给 PanSave；
 // 整剧补探测交给看到 10 分钟后的 WarmSeriesSegments / 夜间回填。
 func (p *Prober) WarmSeries(seriesID string, limit int) {
-	if p == nil || !p.enabled || p.paused.Load() || seriesID == "" {
+	if p == nil || !p.enabled || p.pausedNow(time.Now()) || seriesID == "" {
 		return
 	}
 	go func() {
@@ -1418,7 +1433,7 @@ func (p *Prober) WarmSeriesSegments(seriesID, itemID string, level int) {
 // 未探测过的片源走完整探测（章节在同一次 ffprobe 里顺带取），
 // 已探测过的只补片段分析。
 func (p *Prober) WarmIngestedItems(itemIDs []string) int {
-	if p == nil || !p.enabled || p.paused.Load() || p.stopped() || len(itemIDs) == 0 {
+	if p == nil || !p.enabled || p.pausedNow(time.Now()) || p.stopped() || len(itemIDs) == 0 {
 		return 0
 	}
 	srcs, err := p.db.PrimarySourcesForItems(itemIDs)
@@ -1455,7 +1470,7 @@ func (p *Prober) WarmIngestedItems(itemIDs []string) int {
 			if !p.enabled {
 				break
 			}
-			if p.paused.Load() {
+			if p.pausedNow(time.Now()) {
 				// 暂停期间保留剩余片源，恢复后继续分批排队，不再直接丢掉。
 				continue
 			}
@@ -1470,7 +1485,7 @@ func (p *Prober) WarmIngestedItems(itemIDs []string) int {
 			}
 			rest = rest[n:]
 		}
-		if len(all) > 0 && p.segmentsOn.Load() && !p.paused.Load() {
+		if len(all) > 0 && p.segmentsOn.Load() && !p.pausedNow(time.Now()) {
 			p.fingerprintIngested(itemIDs, all)
 		}
 	}()
@@ -1532,7 +1547,7 @@ func (p *Prober) fingerprintIngested(itemIDs []string, chans []<-chan struct{}) 
 }
 
 func (p *Prober) warmupOnce(limit int, scope string, full bool) int {
-	if p.paused.Load() {
+	if p.pausedNow(time.Now()) {
 		return 0
 	}
 	since := int64(0)
@@ -1815,7 +1830,7 @@ func (p *Prober) runJob(job probeJob) {
 	}
 	// 暂停后把已排队的探测任务直接跳过：片源仍是待探测，
 	// 恢复后夜间探测/播放触发会重新排队，不会丢数据。
-	if p.paused.Load() {
+	if p.pausedNow(time.Now()) {
 		p.finishJob(job.key)
 		return
 	}
@@ -1848,7 +1863,7 @@ func needsRuntimeRetry(src *store.MediaSource) bool {
 }
 
 func (p *Prober) probeOne(id string, critical bool) {
-	if p.paused.Load() || p.stopped() {
+	if p.pausedNow(time.Now()) || p.stopped() {
 		return
 	}
 	src, err := p.db.GetMediaSource(id)
