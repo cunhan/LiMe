@@ -1,6 +1,10 @@
 package store
 
-import "testing"
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
 
 func TestSortByLatestEpisode(t *testing.T) {
 	db := newTestDB(t)
@@ -366,5 +370,55 @@ func TestSortByPremiereDate(t *testing.T) {
 	}
 	if got := itemIDs(items); len(got) != 2 || got[0] != "m2" || got[1] != "m1" {
 		t.Fatalf("order = %v, want m2 (2025), m1 (1999)", got)
+	}
+}
+
+// 季列表按季号排：本地 NFO 写入的「第 N 季」作为 sort_name 时，
+// 按名称排会变成 1、10、2，客户端里季的顺序就乱了。
+func TestSeasonListOrderedByIndexNumber(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+
+	if _, err := db.Exec(`UPDATE items SET sort_name='第 1 季', sort_key='第 1 季' WHERE id='se1'`); err != nil {
+		t.Fatal(err)
+	}
+	for n := 2; n <= 11; n++ {
+		if err := db.UpsertItem(&Item{
+			ID:          "se" + strconv.Itoa(n),
+			LibraryID:   "lib",
+			ParentID:    "s1",
+			Type:        TypeSeason,
+			Name:        "第 " + strconv.Itoa(n) + " 季",
+			SortName:    "第 " + strconv.Itoa(n) + " 季",
+			SortKey:     "第 " + strconv.Itoa(n) + " 季",
+			IndexNumber: n,
+			SeriesID:    "s1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	want := make([]string, 0, 11)
+	for n := 1; n <= 11; n++ {
+		want = append(want, "se"+strconv.Itoa(n))
+	}
+	for _, tc := range []struct {
+		name   string
+		sortBy []string
+	}{
+		{"default", nil},
+		{"SortName", []string{"SortName"}},
+	} {
+		items, total, err := db.QueryItems(ItemQuery{
+			ParentID: "s1",
+			Types:    []string{TypeSeason},
+			SortBy:   tc.sortBy,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != len(want) || strings.Join(itemIDs(items), ",") != strings.Join(want, ",") {
+			t.Fatalf("%s: total=%d order=%v, want %v", tc.name, total, itemIDs(items), want)
+		}
 	}
 }

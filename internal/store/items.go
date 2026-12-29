@@ -2113,12 +2113,24 @@ func buildOrderBy(q ItemQuery) (string, []any) {
 	if q.Descending {
 		dir = "DESC"
 	}
+	// 只列季时按季号排：季的 sort_name 可能来自 NFO/刮削（如「第 10 季」），
+	// 直接按名称排会变成 1、10、2，客户端里季的顺序就乱了。
+	seasonList := len(q.Types) > 0
+	for _, t := range q.Types {
+		if t != TypeSeason {
+			seasonList = false
+			break
+		}
+	}
 
 	if len(q.SortBy) == 0 {
 		for _, t := range q.Types {
 			if t == TypeEpisode {
 				return "parent_index_number ASC, index_number ASC, " + sortKeyExpr + " ASC", nil
 			}
+		}
+		if seasonList {
+			return "index_number ASC, " + sortKeyExpr + " ASC", nil
 		}
 		return sortKeyExpr + " " + dir + ", name " + dir, nil
 	}
@@ -2157,6 +2169,11 @@ func buildOrderBy(q ItemQuery) (string, []any) {
 			// 年份相同时按首播日期排；两个字段都要带方向，不能写成
 			// "production_year, premiere_date DESC"（那只对后一列生效）。
 			parts = append(parts, "production_year "+dir, "premiere_date "+dir)
+			continue
+		}
+		if s == "SortName" && seasonList {
+			// 客户端列季常带 SortBy=SortName，仍按季号排，避免非零填充的季名乱序。
+			parts = append(parts, "index_number "+dir)
 			continue
 		}
 		col, ok := sortColumns[s]
