@@ -2166,6 +2166,7 @@ type ffStream struct {
 	SampleRate         string            `json:"sample_rate"`
 	Channels           int               `json:"channels"`
 	ChannelLayout      string            `json:"channel_layout"`
+	CodecTag           string            `json:"codec_tag_string"`
 	Tags               map[string]string `json:"tags"`
 	Disposition        struct {
 		Default         int `json:"default"`
@@ -2173,9 +2174,21 @@ type ffStream struct {
 		HearingImpaired int `json:"hearing_impaired"`
 		AttachedPic     int `json:"attached_pic"`
 	} `json:"disposition"`
-	SideDataList []struct {
-		SideDataType string `json:"side_data_type"`
-	} `json:"side_data_list"`
+	SideDataList []ffSideData `json:"side_data_list"`
+}
+
+// ffSideData 是 ffprobe 的附流元数据：DOVI configuration record / HDR10+ 等。
+// 非杜比视界轨道这些字段为 0。
+type ffSideData struct {
+	SideDataType              string `json:"side_data_type"`
+	DvVersionMajor            int    `json:"dv_version_major"`
+	DvVersionMinor            int    `json:"dv_version_minor"`
+	DvProfile                 int    `json:"dv_profile"`
+	DvLevel                   int    `json:"dv_level"`
+	RpuPresentFlag            int    `json:"rpu_present_flag"`
+	ElPresentFlag             int    `json:"el_present_flag"`
+	BlPresentFlag             int    `json:"bl_present_flag"`
+	DvBlSignalCompatibilityID int    `json:"dv_bl_signal_compatibility_id"`
 }
 
 func (p *Prober) run(rawURL string, critical bool) (*ffprobeResult, error) {
@@ -2262,6 +2275,21 @@ func convert(res *ffprobeResult) []store.MediaStream {
 				st.Type = "EmbeddedImage"
 			}
 			st.VideoRange = videoRange(s)
+			if dv, ok := parseDoVi(s); ok {
+				st.DvVersionMajor = dv.DvVersionMajor
+				st.DvVersionMinor = dv.DvVersionMinor
+				st.DvProfile = dv.DvProfile
+				st.DvLevel = dv.DvLevel
+				st.RpuPresentFlag = dv.RpuPresentFlag
+				st.ElPresentFlag = dv.ElPresentFlag
+				st.BlPresentFlag = dv.BlPresentFlag
+				st.DvBlSignalCompatibilityID = dv.DvBlSignalCompatibilityID
+			} else if st.VideoRange == "DoVi" {
+				// 靠 codec tag 认出的杜比视界，没有 DOVI 配置记录：标记 -1，
+				// 表示已经探测过、无需回填。
+				st.DvProfile = -1
+			}
+			st.Hdr10PlusPresent = hasHDR10PlusSideData(s)
 			st.AspectRatio = aspectRatio(s)
 			st.IsInterlaced = isInterlaced(s.FieldOrder)
 			st.ColorPrimaries = s.ColorPrimaries
@@ -2308,19 +2336,51 @@ func videoBitDepth(s ffStream) int {
 }
 
 func videoRange(s ffStream) string {
-	for _, sd := range s.SideDataList {
-		name := strings.ToUpper(sd.SideDataType)
-		if strings.Contains(name, "DOVI") || strings.Contains(name, "DOLBY VISION") {
-			return "DoVi"
-		}
+	if _, ok := parseDoVi(s); ok || isDoViCodecTag(s.CodecTag) {
+		return "DoVi"
 	}
 	switch strings.ToLower(s.ColorTransfer) {
 	case "smpte2084":
+		if hasHDR10PlusSideData(s) {
+			return "HDR10+"
+		}
 		return "HDR10"
 	case "arib-std-b67":
 		return "HLG"
 	}
 	return "SDR"
+}
+
+// parseDoVi 从 ffprobe 的 DOVI configuration record 取杜比视界 profile/level/flag。
+func parseDoVi(s ffStream) (ffSideData, bool) {
+	for _, sd := range s.SideDataList {
+		name := strings.ToUpper(sd.SideDataType)
+		if strings.Contains(name, "DOVI") || strings.Contains(name, "DOLBY VISION") {
+			return sd, true
+		}
+	}
+	return ffSideData{}, false
+}
+
+// isDoViCodecTag 对齐 Jellyfin：MP4 里杜比视界流的 codec tag 是 dvh1/dvhe/dav1，
+// MKV 里是 dovi。没有 side data 时靠它兜底识别。
+func isDoViCodecTag(tag string) bool {
+	switch strings.ToLower(strings.TrimSpace(tag)) {
+	case "dovi", "dvh1", "dvhe", "dav1":
+		return true
+	}
+	return false
+}
+
+// hasHDR10PlusSideData 判断 ffprobe 是否报出 HDR10+ 动态元数据。
+func hasHDR10PlusSideData(s ffStream) bool {
+	for _, sd := range s.SideDataList {
+		name := strings.ToUpper(sd.SideDataType)
+		if strings.Contains(name, "HDR10+") || strings.Contains(name, "SMPTE2094-40") || strings.Contains(name, "HDR10PLUS") {
+			return true
+		}
+	}
+	return false
 }
 
 func isInterlaced(fieldOrder string) bool {

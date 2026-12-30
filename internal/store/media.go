@@ -58,6 +58,17 @@ type MediaStream struct {
 	ChannelLayout  string
 	IsDefault      bool
 	IsForced       bool
+	// 杜比视界 / HDR10+ 元数据（ffprobe DOVI configuration record 等）。
+	// DvProfile 0 表示旧探测记录，-1 表示已探测但没有 DOVI 记录。
+	DvVersionMajor            int
+	DvVersionMinor            int
+	DvProfile                 int
+	DvLevel                   int
+	RpuPresentFlag            int
+	ElPresentFlag             int
+	BlPresentFlag             int
+	DvBlSignalCompatibilityID int
+	Hdr10PlusPresent          bool
 }
 
 func (d *DB) UpsertMediaSource(src *MediaSource) error { return upsertMediaSource(d.DB, src) }
@@ -290,12 +301,16 @@ INSERT INTO media_streams (
   source_id, stream_index, type, codec, width, height, bit_rate, bit_depth, channels,
   frame_rate, language, title, video_range, profile, level, aspect_ratio, is_interlaced,
   color_primaries, color_transfer, color_space, pixel_format, sample_rate, channel_layout,
-  is_default, is_forced
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  is_default, is_forced,
+  dv_version_major, dv_version_minor, dv_profile, dv_level, rpu_present_flag,
+  el_present_flag, bl_present_flag, dv_bl_signal_compatibility_id, hdr10_plus_present
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			sourceID, s.Index, s.Type, s.Codec, s.Width, s.Height, s.BitRate, s.BitDepth, s.Channels,
 			s.FrameRate, s.Language, s.Title, s.VideoRange, s.Profile, s.Level, s.AspectRatio,
 			boolToInt(s.IsInterlaced), s.ColorPrimaries, s.ColorTransfer, s.ColorSpace,
 			s.PixelFormat, s.SampleRate, s.ChannelLayout, boolToInt(s.IsDefault), boolToInt(s.IsForced),
+			s.DvVersionMajor, s.DvVersionMinor, s.DvProfile, s.DvLevel, s.RpuPresentFlag,
+			s.ElPresentFlag, s.BlPresentFlag, s.DvBlSignalCompatibilityID, boolToInt(s.Hdr10PlusPresent),
 		); err != nil {
 			return err
 		}
@@ -416,7 +431,9 @@ func (d *DB) MediaStreamsBySource(sourceID string) ([]*MediaStream, error) {
 SELECT source_id, stream_index, type, codec, width, height, bit_rate, bit_depth, channels,
        frame_rate, language, title, video_range, profile, level, aspect_ratio, is_interlaced,
        color_primaries, color_transfer, color_space, pixel_format, sample_rate, channel_layout,
-       is_default, is_forced
+       is_default, is_forced,
+       dv_version_major, dv_version_minor, dv_profile, dv_level, rpu_present_flag,
+       el_present_flag, bl_present_flag, dv_bl_signal_compatibility_id, hdr10_plus_present
 FROM media_streams WHERE source_id = ? ORDER BY stream_index`, sourceID)
 	if err != nil {
 		return nil, err
@@ -455,7 +472,9 @@ func (d *DB) MediaStreamsBySources(sourceIDs []string) (map[string][]*MediaStrea
 SELECT source_id, stream_index, type, codec, width, height, bit_rate, bit_depth, channels,
        frame_rate, language, title, video_range, profile, level, aspect_ratio, is_interlaced,
        color_primaries, color_transfer, color_space, pixel_format, sample_rate, channel_layout,
-       is_default, is_forced
+       is_default, is_forced,
+       dv_version_major, dv_version_minor, dv_profile, dv_level, rpu_present_flag,
+       el_present_flag, bl_present_flag, dv_bl_signal_compatibility_id, hdr10_plus_present
 FROM media_streams WHERE source_id IN (`+strings.Join(marks, ",")+`)
 ORDER BY source_id, stream_index`, args...)
 		if err != nil {
@@ -481,8 +500,8 @@ ORDER BY source_id, stream_index`, args...)
 // scanMediaStream 读一行 media_streams；列顺序与上面的 SELECT 保持一致。
 func scanMediaStream(rows *sql.Rows) (*MediaStream, error) {
 	var (
-		s                       MediaStream
-		interlaced, def, forced int
+		s                                  MediaStream
+		interlaced, def, forced, hdr10Plus int
 	)
 	if err := rows.Scan(
 		&s.SourceID, &s.Index, &s.Type, &s.Codec, &s.Width, &s.Height, &s.BitRate,
@@ -490,12 +509,15 @@ func scanMediaStream(rows *sql.Rows) (*MediaStream, error) {
 		&s.Profile, &s.Level, &s.AspectRatio, &interlaced, &s.ColorPrimaries,
 		&s.ColorTransfer, &s.ColorSpace, &s.PixelFormat, &s.SampleRate, &s.ChannelLayout,
 		&def, &forced,
+		&s.DvVersionMajor, &s.DvVersionMinor, &s.DvProfile, &s.DvLevel, &s.RpuPresentFlag,
+		&s.ElPresentFlag, &s.BlPresentFlag, &s.DvBlSignalCompatibilityID, &hdr10Plus,
 	); err != nil {
 		return nil, err
 	}
 	s.IsInterlaced = interlaced != 0
 	s.IsDefault = def != 0
 	s.IsForced = forced != 0
+	s.Hdr10PlusPresent = hdr10Plus != 0
 	return &s, nil
 }
 
