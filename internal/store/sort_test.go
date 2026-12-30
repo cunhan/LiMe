@@ -6,19 +6,39 @@ import (
 	"testing"
 )
 
+// 「最新一集 / 最近添加内容」按片源最新入库时间排：已存在的条目新增片源也会前移，
+// 片源被删除后回退到上一次入库时间。
 func TestSortByLatestEpisode(t *testing.T) {
 	db := newTestDB(t)
 	seedPlaybackFixture(t, db) // 已有 s1 + e1/e2
 
-	// s1 的最新一集是 2025-02-01
-	if _, err := db.Exec(`UPDATE items SET premiere_date = '2025-01-01' WHERE id = 'e1'`); err != nil {
-		t.Fatal(err)
+	addSource := func(id, itemID string, ingested int64) {
+		t.Helper()
+		if err := db.UpsertMediaSource(&MediaSource{
+			ID: id, ItemID: itemID, StrmPath: "/strm/" + id + ".strm", URL: "http://x/" + id,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`UPDATE media_sources SET ingested_at = ? WHERE id = ?`, ingested, id); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := db.Exec(`UPDATE items SET premiere_date = '2025-02-01' WHERE id = 'e2'`); err != nil {
-		t.Fatal(err)
+	order := func(sortBy string) []string {
+		t.Helper()
+		items, total, err := db.QueryItems(ItemQuery{
+			Types: []string{TypeSeries}, SortBy: []string{sortBy}, Descending: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != 2 || len(items) != 2 {
+			t.Fatalf("total=%d items=%d, want 2", total, len(items))
+		}
+		return itemIDs(items)
 	}
 
-	// 新剧 s2 的最新一集是 2026-01-01，应该排在前面
+	// s1 的片源较早入库，s2 稍晚，应排在前面。
+	addSource("src-e2", "e2", 1000)
 	if err := db.UpsertItem(&Item{
 		ID: "s2", LibraryID: "lib", ParentID: "lib", Type: TypeSeries, Name: "新剧", SortName: "新剧",
 	}); err != nil {
@@ -27,23 +47,32 @@ func TestSortByLatestEpisode(t *testing.T) {
 	if err := db.UpsertItem(&Item{
 		ID: "e21", LibraryID: "lib", ParentID: "s2", Type: TypeEpisode, Name: "第 1 集",
 		SeriesID: "s2", SeasonID: "s2se1", IndexNumber: 1, ParentIndexNumber: 1,
-		PremiereDate: "2026-01-01",
 	}); err != nil {
 		t.Fatal(err)
 	}
+	addSource("src-e21", "e21", 2000)
+	for _, sortBy := range []string{"LatestEpisode", "DateLastContentAdded", "DateLastMediaAdded"} {
+		if got := order(sortBy); got[0] != "s2" || got[1] != "s1" {
+			t.Fatalf("%s order = %v, want [s2 s1]", sortBy, got)
+		}
+	}
 
-	items, total, err := db.QueryItems(ItemQuery{
-		Types:  []string{TypeSeries},
-		SortBy: []string{"LatestEpisode"},
-	})
-	if err != nil {
+	// 老剧 s1 已存在的 e1 新增一个片源（比 s2 新），s1 应顶到前面。
+	addSource("src-e1", "e1", 3000)
+	for _, sortBy := range []string{"LatestEpisode", "DateLastContentAdded", "DateLastMediaAdded"} {
+		if got := order(sortBy); got[0] != "s1" || got[1] != "s2" {
+			t.Fatalf("after new source %s order = %v, want [s1 s2]", sortBy, got)
+		}
+	}
+
+	// 删掉最新片源后回退到原来的 1000，s2 重新在前。
+	if _, err := db.Exec(`DELETE FROM media_sources WHERE id = 'src-e1'`); err != nil {
 		t.Fatal(err)
 	}
-	if total != 2 || len(items) != 2 {
-		t.Fatalf("total=%d items=%d, want 2", total, len(items))
-	}
-	if items[0].ID != "s2" || items[1].ID != "s1" {
-		t.Fatalf("order = %s, %s; want s2, s1", items[0].ID, items[1].ID)
+	for _, sortBy := range []string{"LatestEpisode", "DateLastContentAdded", "DateLastMediaAdded"} {
+		if got := order(sortBy); got[0] != "s2" || got[1] != "s1" {
+			t.Fatalf("after delete %s order = %v, want [s2 s1]", sortBy, got)
+		}
 	}
 }
 

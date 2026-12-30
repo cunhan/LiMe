@@ -2078,22 +2078,20 @@ var sortColumns = map[string]string{
 // 降序时排在同年最后，升序时排在最前。
 // 直接用 premiere_date 列，和迁移 0029 的复合索引保持一致，避免索引失效。
 
-// lastContentAddedOrder 「最近添加内容」排序：剧集取最新一集的入库时间，
-// 其他类型取自身入库时间。
-// Emby 系客户端（SenPlayer 等）首页横排用 SortBy=DateLastContentAdded，
-// 之前不认识这个字段会退化成按剧集自身 created_at —— 整库扫描时所有剧集
-// created_at 集中在同一秒，横排顺序就成了扫描顺序。
-// Series 行的 last_episode_at 由 EnsureItemLastContentAdded 触发器维护，
-// 查询直接读列，不再每次按库聚合一整库 Episode（国产剧 9.5 万集约 20ms）。
-const lastContentAddedOrder = `CASE WHEN items.type = 'Series'
-  THEN COALESCE(NULLIF(items.last_episode_at, 0), items.created_at)
-  ELSE items.created_at END`
+// lastSourceOrder 「最近添加内容 / 最新一集」排序：优先看最新片源的入库时间
+// （media_sources.ingested_at），已存在的条目新增片源时也会前移；没有片源时
+// 退回单集入库时间，再退回自身 created_at。
+// Series 行的 last_source_ingested_at / last_episode_at 分别由
+// EnsureItemLastSourceIngested / EnsureItemLastContentAdded 触发器维护，
+// 查询直接读列，不再每次按库聚合一整库片源（国产剧 9.5 万集约 20ms）。
+const lastSourceOrder = `CASE WHEN items.type = 'Series'
+  THEN COALESCE(NULLIF(items.last_source_ingested_at, 0), NULLIF(items.last_episode_at, 0), items.created_at)
+  ELSE COALESCE(NULLIF(items.last_source_ingested_at, 0), items.created_at) END`
 
-// latestEpisodeOrder 剧集库按「最新一集」排序：优先看该剧最新一集的播出日期，
-// 取「按集数索引的最后一集」的播出日期；日期为空或晚于今天（TMDB 的
-// 预定播出表，剧其实早就入库了）时，退回最新一集的入库时间，再退回剧集
-// 自身的创建时间。不用 MAX(premiere_date)：TMDB 日期会倒挂，未来日期
-// 还会把没播的剧顶到最前面。
+// latestEpisodeOrder 「最后一集发行日期」排序：优先看「按集数索引的最后一集」
+// 的播出日期；日期为空或晚于今天（TMDB 预定播出表，剧其实早就入库了）时，
+// 退回最新片源入库时间，再退回最新一集的入库时间，最后退回剧集创建时间。
+// 不用 MAX(premiere_date)：TMDB 日期会倒挂，未来日期还会把没播的剧顶到最前。
 const latestEpisodeOrder = `COALESCE(
   (SELECT CASE
      WHEN e.premiere_date <> '' AND e.premiere_date <= date('now', 'localtime')
@@ -2102,8 +2100,10 @@ const latestEpisodeOrder = `COALESCE(
    WHERE e.type = 'Episode' AND e.series_id = items.id
    ORDER BY e.parent_index_number DESC, e.index_number DESC
    LIMIT 1),
-  -- 全部转成 YYYY-MM-DD 文本再比较：created_at 是整数时间戳，
-  -- 和日期字符串混在 COALESCE 里排序会按类型分家，结果不可靠。
+  -- 全部转成 YYYY-MM-DD 文本再比较：时间戳是整数，和日期字符串混在
+  -- COALESCE 里排序会按类型分家，结果不可靠。
+  (SELECT date(MAX(e.last_source_ingested_at), 'unixepoch', 'localtime') FROM items e
+   WHERE e.type = 'Episode' AND e.series_id = items.id AND e.last_source_ingested_at > 0),
   (SELECT date(MAX(e.created_at), 'unixepoch', 'localtime') FROM items e
    WHERE e.type = 'Episode' AND e.series_id = items.id),
   date(items.created_at, 'unixepoch', 'localtime'))`
@@ -2150,19 +2150,19 @@ func buildOrderBy(q ItemQuery) (string, []any) {
 			continue
 		}
 		if s == "LatestEpisode" {
-			// 「最新一集」天然是倒序，不受 SortOrder 影响
-			parts = append(parts, latestEpisodeOrder+" DESC")
+			// 「最新一集」按最新片源入库时间，天然是倒序，不受 SortOrder 影响
+			parts = append(parts, lastSourceOrder+" DESC")
 			continue
 		}
 		if s == "LastContentPremiereDate" {
 			// 「最后一集发行日期」：SenPlayer 实测发这个字段。
-			// 取单集 premiere_date 的 MAX，没有日期时回退入库时间。
+			// 取最后一集 premiere_date，没有日期时回退片源入库时间。
 			parts = append(parts, latestEpisodeOrder+" "+dir)
 			continue
 		}
 		if s == "DateLastContentAdded" || s == "DateLastMediaAdded" {
 			// Emby 与 Jellyfin 两种叫法都接受
-			parts = append(parts, lastContentAddedOrder+" "+dir)
+			parts = append(parts, lastSourceOrder+" "+dir)
 			continue
 		}
 		if s == "ProductionYear" {

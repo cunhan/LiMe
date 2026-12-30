@@ -230,6 +230,7 @@ func MigrateSQLiteToPostgres(ctx context.Context, src *DB, dsn string, progress 
 		dst.EnsureLibraryPersonsIndex,
 		dst.EnsureItemSimFlags,
 		dst.EnsureItemLastContentAdded,
+		dst.EnsureItemLastSourceIngested,
 		dst.EnsurePlaystatesItemMeta,
 	} {
 		if err := fn(); err != nil {
@@ -474,6 +475,11 @@ func dropAllPgTriggers(db *DB) error {
 		{"items_sim_flags_ai", "items"}, {"items_sim_flags_au", "items"},
 		{"items_series_last_content_ai", "items"}, {"items_episode_last_content_ai", "items"},
 		{"items_episode_last_content_ad", "items"}, {"items_last_content_au", "items"},
+		{"media_sources_last_ingested_ai", "media_sources"},
+		{"media_sources_last_ingested_au", "media_sources"},
+		{"media_sources_last_ingested_ad", "media_sources"},
+		{"items_series_last_source_ai", "items"}, {"items_series_last_source_ad", "items"},
+		{"items_series_last_source_au", "items"},
 		{"playstates_sync_item_ai", "playstates"}, {"items_sync_playstates_au", "items"},
 	}
 	for _, t := range triggers {

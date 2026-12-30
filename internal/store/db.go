@@ -269,6 +269,9 @@ func (d *DB) Migrate() error {
 	if err := d.EnsureItemLastContentAdded(); err != nil {
 		return err
 	}
+	if err := d.EnsureItemLastSourceIngested(); err != nil {
+		return err
+	}
 	if d.IsPostgres() {
 		if err := d.postgresInit(); err != nil {
 			return fmt.Errorf("postgres init: %w", err)
