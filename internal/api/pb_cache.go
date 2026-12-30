@@ -52,6 +52,14 @@ func (h *Handler) playbackInfoCachePut(key, userID, itemID string, body []byte) 
 	h.pbCache[key] = pbCacheEntry{body: body, at: now, userID: userID, itemID: itemID}
 }
 
+// playbackInfoCacheClear 在全局展示配置（如片源名称格式）变化后清空响应缓存，
+// 保证保存后即时生效。
+func (h *Handler) playbackInfoCacheClear() {
+	h.pbCacheMu.Lock()
+	defer h.pbCacheMu.Unlock()
+	h.pbCache = make(map[string]pbCacheEntry, 64)
+}
+
 // playbackInfoCacheInvalidate 在用户进度/已播状态变化后淘汰该用户该条目的
 // PlaybackInfo 缓存，避免 30 秒内继续拿到旧的 StartPositionTicks。
 func (h *Handler) playbackInfoCacheInvalidate(userID, itemID string) {

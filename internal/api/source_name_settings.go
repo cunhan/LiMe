@@ -27,6 +27,10 @@ func (h *Handler) webSourceNameFormat(w http.ResponseWriter, r *http.Request) {
 		}
 		f := defaultSourceNameFormat()
 		if req.Format != nil {
+			// 明确传 [] 表示使用默认文件名；字段缺失（旧客户端）才沿用默认预设。
+			if req.Format.Fields == nil {
+				req.Format.Fields = f.Fields
+			}
 			f = normalizeSourceNameFormat(*req.Format)
 		}
 		raw, err := json.Marshal(f)
@@ -40,6 +44,7 @@ func (h *Handler) webSourceNameFormat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.sourceNameFormat.Store(&f)
+		h.playbackInfoCacheClear()
 	}
 
 	f := h.nameFormat()

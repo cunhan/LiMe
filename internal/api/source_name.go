@@ -63,9 +63,7 @@ func normalizeSourceNameFormat(f sourceNameFormat) sourceNameFormat {
 		seen[field] = true
 		out.Fields = append(out.Fields, field)
 	}
-	if len(out.Fields) == 0 {
-		out.Fields = append([]string(nil), defaultSourceNameFormat().Fields...)
-	}
+	// Fields 为空表示「默认（文件名）」，是合法的保存结果，不回退到默认预设。
 	switch out.Separator {
 	case " · ", " | ", " / ", " ":
 	default:

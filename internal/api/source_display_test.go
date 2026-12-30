@@ -159,4 +159,40 @@ func TestSourceNameFormatAPI(t *testing.T) {
 	if len(info.MediaSources) != 1 || info.MediaSources[0].Name != "1080p | SDR | Netflix | MWeb" {
 		t.Fatalf("name = %+v", info.MediaSources)
 	}
+
+	// 取消全部字段并保存：应保留空 Fields（默认文件名），刷新后不回退默认预设。
+	rr = f.do(http.MethodPut, "/web/api/source-name-format", map[string]any{
+		"Format": map[string]any{
+			"Fields":    []string{},
+			"Separator": " · ",
+			"Compact":   false,
+		},
+	}, f.adminTok)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("put empty = %d: %s", rr.Code, rr.Body.String())
+	}
+	var saved sourceNameFormatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Format.Fields) != 0 {
+		t.Fatalf("format after save = %+v, want empty Fields", saved.Format)
+	}
+	f.env.api.loadSourceNameFormat()
+	rr = f.do(http.MethodGet, "/web/api/source-name-format", nil, f.adminTok)
+	if err := json.Unmarshal(rr.Body.Bytes(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Format.Fields) != 0 {
+		t.Fatalf("format after reload = %+v, want empty Fields", saved.Format)
+	}
+
+	rr = f.do(http.MethodPost, "/Items/m1/PlaybackInfo", map[string]any{}, f.adminTok)
+	if err := json.Unmarshal(rr.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	wantName := "Netflix.WEB-DL.H.264.8bit.AAC2.0-MWeb.mkv"
+	if len(info.MediaSources) != 1 || info.MediaSources[0].Name != wantName {
+		t.Fatalf("name with empty Fields = %+v, want %q", info.MediaSources, wantName)
+	}
 }
