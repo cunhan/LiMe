@@ -107,6 +107,17 @@ func (h *Handler) sourceDisplayName(s *store.MediaSource, streams []*store.Media
 
 func formatSourceName(f sourceNameFormat, s *store.MediaSource, streams []*store.MediaStream, bitrate int64) string {
 	f = normalizeSourceNameFormat(f)
+	// 全不选 = 默认文件名：直接展示片源原始文件名，不用 VersionName（从文件名
+	// 提取的规格摘要）打底，否则能识别规格的片源仍会显示成 "1080p · H.264"。
+	if len(f.Fields) == 0 {
+		if s.FileName != "" {
+			return s.FileName
+		}
+		if s.VersionName != "" {
+			return s.VersionName
+		}
+		return "Default"
+	}
 	info := sourceFileInfoFor(s.FileName)
 	var video *store.MediaStream
 	for _, st := range streams {

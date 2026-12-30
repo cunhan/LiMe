@@ -123,7 +123,7 @@ func TestSourceNameFormatAPI(t *testing.T) {
 	if err := f.env.db.UpsertMediaSource(&store.MediaSource{
 		ID: "src1", ItemID: "m1", StrmPath: "/strm/m1.strm", URL: "http://x/m1",
 		Container: "mkv", FileName: "Netflix.WEB-DL.H.264.8bit.AAC2.0-MWeb.mkv",
-		Size: 598_000_000,
+		VersionName: "1080p · H.264", Size: 598_000_000,
 	}); err != nil {
 		t.Fatal(err)
 	}
