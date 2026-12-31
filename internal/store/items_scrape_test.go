@@ -498,3 +498,64 @@ func TestResetSeriesScrape(t *testing.T) {
 		t.Fatalf("tmdb id = %q, want 456", series.TmdbID)
 	}
 }
+
+// 已刮削单集的名称保护不能被普通重扫绕过（否则会退回「第 N 集」），
+// 但本地 NFO 明确写了 <title> 时应当允许覆盖 TMDB 剧名。
+func TestUpsertItemLocalNFOTitleOverridesScrapedEpisodeName(t *testing.T) {
+	db := newTestDB(t)
+	seedPlaybackFixture(t, db)
+	base, err := db.GetItem("e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.Name = "TMDB 单集名"
+	base.SortName = "0001"
+	base.ScrapedAt = time.Now().Unix()
+	if err := db.UpsertItem(base); err != nil {
+		t.Fatal(err)
+	}
+
+	// 普通重扫（无 NFO <title>）：仍保留刮削后的名称。
+	rescan := *base
+	rescan.Name = "第 1 集"
+	rescan.NameFromNFO = false
+	if err := db.UpsertItem(&rescan); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetItem("e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "TMDB 单集名" {
+		t.Fatalf("plain rescan changed scraped episode name = %q", got.Name)
+	}
+
+	// 本地 NFO 改了 <title>：允许覆盖已刮削名称。
+	nfo := *base
+	nfo.Name = "忍空 剧场版"
+	nfo.NameFromNFO = true
+	if err := db.UpsertItem(&nfo); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.GetItem("e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "忍空 剧场版" {
+		t.Fatalf("NFO title did not override scraped episode name = %q", got.Name)
+	}
+
+	// 之后普通重扫/刮削仍要保护这个 NFO 名称。
+	rescan.Name = "第 1 集"
+	rescan.NameFromNFO = false
+	if err := db.UpsertItem(&rescan); err != nil {
+		t.Fatal(err)
+	}
+	got, err = db.GetItem("e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "忍空 剧场版" {
+		t.Fatalf("plain rescan wiped NFO title = %q", got.Name)
+	}
+}

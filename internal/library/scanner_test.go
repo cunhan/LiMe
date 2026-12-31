@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"lime/internal/nfo"
 	"lime/internal/store"
 	"lime/internal/strm"
 )
@@ -1683,6 +1684,20 @@ func TestApplyLocalClearLogo(t *testing.T) {
 	applySeriesLocalMeta(existing, nil, "", "", "")
 	if existing.LogoPath != "images/tmdb.png" {
 		t.Fatalf("existing logo cleared: %q", existing.LogoPath)
+	}
+}
+
+func TestApplyLocalMetaEpisodeTitleFlag(t *testing.T) {
+	withTitle := &store.Item{Type: store.TypeEpisode, Name: "第 1 集"}
+	applyLocalMeta(withTitle, entry{Local: &nfo.Metadata{Title: "忍空 剧场版"}})
+	if withTitle.Name != "忍空 剧场版" || !withTitle.NameFromNFO {
+		t.Fatalf("NFO title not applied/flagged: %+v", withTitle)
+	}
+
+	withoutTitle := &store.Item{Type: store.TypeEpisode, Name: "第 1 集"}
+	applyLocalMeta(withoutTitle, entry{Local: &nfo.Metadata{}})
+	if withoutTitle.NameFromNFO {
+		t.Fatal("empty NFO title must not set NameFromNFO")
 	}
 }
 

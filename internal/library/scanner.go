@@ -2012,6 +2012,9 @@ func applyLocalMeta(item *store.Item, e entry) {
 	}
 	if item.Type == store.TypeEpisode && m.Title != "" {
 		item.Name = m.Title
+		// 本地 NFO 的 <title> 是用户明确写的标题，允许覆盖已刮削单集的
+		// TMDB 名称；没有 NFO 标题时仍受 UpsertItem 保护，不回退成「第 N 集」。
+		item.NameFromNFO = true
 	}
 	if m.OriginalTitle != "" {
 		item.OriginalTitle = m.OriginalTitle

@@ -84,6 +84,9 @@ type Item struct {
 	// ScanDir 是本次解析所在的目录（剧集为剧集根目录），只在 UpsertItem 里用：
 	// 本地海报被删时据此清掉指向该目录的失效 local: 路径，不影响其它版本目录。
 	ScanDir string
+	// NameFromNFO 只在 UpsertItem 里用：本次 name 来自本地 NFO 的 <title>，
+	// 允许覆盖已刮削单集的名称保护；普通扫描（只有文件名/序号）不带这个标记。
+	NameFromNFO bool
 }
 
 // execer 让同一段 SQL 既能在 *sql.DB 上执行，也能在事务里执行。
@@ -112,8 +115,9 @@ ON CONFLICT(id) DO UPDATE SET
   library_id = excluded.library_id,
   parent_id = excluded.parent_id,
   type = excluded.type,
-  -- 刮削过的单集保留 TMDB 剧集名，重扫时不回退成「第 N 集」
-  name = CASE WHEN items.scraped_at > 0 AND items.type = 'Episode'
+  -- 刮削过的单集保留 TMDB 剧集名，重扫时不回退成「第 N 集」；
+  -- 只有明确读到单集 NFO 的 <title> 时才允许覆盖（NameFromNFO）。
+  name = CASE WHEN ? = 0 AND items.scraped_at > 0 AND items.type = 'Episode'
               THEN items.name ELSE excluded.name END,
   original_title = CASE WHEN excluded.original_title <> ''
                         THEN excluded.original_title ELSE items.original_title END,
@@ -191,6 +195,7 @@ ON CONFLICT(id) DO UPDATE SET
 		it.ProductionYear, it.IndexNumber, it.ParentIndexNumber, it.SeriesID, it.SeasonID, it.TmdbID,
 		it.SeriesStatus, it.RunTimeTicks, it.OfficialRating, it.CommunityRating, it.PremiereDate, it.ImagePath,
 		it.BackdropPath, it.LogoPath, it.Genres, it.People, it.ScrapedAt, it.CreatedAt.Unix(), now,
+		boolToInt(it.NameFromNFO),
 		it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir,
 		it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir, it.ScanDir,
 	)
